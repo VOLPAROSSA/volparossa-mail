@@ -21,7 +21,9 @@ const MESSAGES = Object.freeze({
   unavailable: "The cooperative core is unavailable. No cloud fallback was used.",
 });
 
-export function createVolparossaCooperativePanel(document, container) {
+export function createVolparossaCooperativePanel(document, container, {
+  connect = () => VolparossaCooperativeCompute.connect(),
+} = {}) {
   const create = (tag, value) => {
     const element = document.createElement(tag);
     if (value !== undefined) {
@@ -139,7 +141,7 @@ export function createVolparossaCooperativePanel(document, container) {
     element.dataset.state = "connecting";
     status.textContent = "Checking the cooperative core's public-task capabilities…";
     try {
-      client = await VolparossaCooperativeCompute.connect();
+      client = await connect();
       if (destroyed) {
         client.close();
         return;

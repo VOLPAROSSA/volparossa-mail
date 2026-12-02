@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Privileged cooperative PUBLIC-task IPC. Never import into web-content globals.
+// Cooperative public-task protocol shared by the Gecko source overlay and MailExtension.
 
-import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
+import { GeckoComputeChannel } from "./GeckoComputeChannel.sys.mjs";
 
 export const VOLPAROSSA_PUBLIC_PROVIDER = "volparossa:public";
 export const PUBLIC_SOCKET_PREF = "mail.volparossa.compute.public_socket";
@@ -10,7 +10,6 @@ const MAX_REQUEST = 32768;
 const MAX_RESPONSE = 65536;
 const MAX_IDS = 256;
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
 const errors = new Set([
   "busy", "invalid_request", "handshake_required", "no_such_task", "cancelled",
   "execution_failed", "cleanup_unconfirmed", "deadline_exceeded", "storage_bound",
@@ -49,39 +48,44 @@ export class VolparossaCooperativeCompute {
     file.initWithPath(socketPath);
     const socketService = Cc["@mozilla.org/network/socket-transport-service;1"]
       .getService(Ci.nsISocketTransportService);
-    let client;
+    const clock = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+    const id = () => Cc["@mozilla.org/uuid-generator;1"].getService(Ci.nsIUUIDGenerator)
+      .generateUUID().toString().replace(/[{}-]/g, "");
+    return VolparossaCooperativeCompute.connectChannel(
+      new GeckoComputeChannel(socketService.createUnixDomainTransport(file), MAX_RESPONSE), { clock, id });
+  }
+
+  static async connectChannel(channel, {
+    clock = globalThis, id = () => globalThis.crypto.randomUUID().replaceAll("-", ""),
+  } = {}) {
+    const client = new VolparossaCooperativeCompute(channel, clock, id);
     try {
-      client = new VolparossaCooperativeCompute(socketService.createUnixDomainTransport(file));
-      const request = client._request({ type: "capabilities" }, 5000);
-      client.capabilities = await request.finished;
+      channel.start(response => {
+        try {
+          if (encoder.encode(JSON.stringify(response)).length > MAX_RESPONSE) fail("invalid_response");
+          client._response(response);
+        } catch {
+          client.close("invalid_response");
+        }
+      }, code => client.close(code));
+      client.capabilities = await client._request({ type: "capabilities" }, 5000).finished;
       return client;
     } catch (error) {
-      client?.close();
+      client.close();
       throw error instanceof VolparossaCooperativeComputeError ? error : new VolparossaCooperativeComputeError("unavailable");
     }
   }
 
-  constructor(transport) {
-    this.transport = transport;
+  constructor(channel, clock, id) {
+    this.channel = channel;
+    this.clock = clock;
+    this.id = id;
     this.pending = new Map();
     this.issued = new Set();
-    this.outgoing = [];
     this.closed = false;
     this.capabilities = null;
     this.active = null;
-    this.header = new Uint8Array(4);
-    this.headerUsed = 0;
-    this.body = null;
-    this.bodyUsed = 0;
-    transport.setTimeout(Ci.nsISocketTransport.TIMEOUT_CONNECT, 5);
-    this.input = transport.openInputStream(0, 0, 0);
-    this.output = transport.openOutputStream(0, 0, 0).QueryInterface(Ci.nsIAsyncOutputStream);
-    this.pump = Cc["@mozilla.org/network/input-stream-pump;1"].createInstance(Ci.nsIInputStreamPump);
-    this.pump.init(this.input, 0, 0, true);
-    this.pump.asyncRead(this);
   }
-
-  QueryInterface = ChromeUtils.generateQI(["nsIStreamListener", "nsIRequestObserver", "nsIOutputStreamCallback"]);
 
   submit({ question, context, license, public_content, rights_confirmed, onAdmitted = () => {} }) {
     if (!this.capabilities || this.closed) {
@@ -103,7 +107,6 @@ export class VolparossaCooperativeCompute {
       (this.capabilities.max_task_seconds + 15) * 1000,
       onAdmitted
     );
-    this.active = request.id;
     return { ...request, cancel: () => this.cancel(request.id) };
   }
 
@@ -125,127 +128,37 @@ export class VolparossaCooperativeCompute {
     }
     this.closed = true;
     for (const pending of this.pending.values()) {
-      clearTimeout(pending.timer);
+      this.clock.clearTimeout(pending.timer);
       pending.reject(new VolparossaCooperativeComputeError(code));
     }
     this.pending.clear();
-    this.outgoing.length = 0;
     this.active = null;
-    this.body = null;
-    try { this.pump.cancel(Cr.NS_BINDING_ABORTED); } catch {}
-    try { this.input.close(); } catch {}
-    try { this.output.close(); } catch {}
-    try { this.transport.close(Cr.NS_BINDING_ABORTED); } catch {}
+    this.channel.close();
   }
 
   _request(operation, timeout, onAdmitted = () => {}) {
-    if (this.closed || this.issued.size >= MAX_IDS || this.outgoing.length >= 3) {
+    if (this.closed || this.issued.size >= MAX_IDS) {
       fail("unavailable");
     }
-    const id = Cc["@mozilla.org/uuid-generator;1"].getService(Ci.nsIUUIDGenerator)
-      .generateUUID().toString().replace(/[{}-]/g, "");
+    const id = this.id();
     if (!/^[0-9a-f]{32}$/.test(id) || this.issued.has(id)) {
       fail("invalid_response");
     }
-    const payload = encoder.encode(JSON.stringify({ version: VERSION, id, operation }));
-    if (payload.length > MAX_REQUEST) {
+    const envelope = { version: VERSION, id, operation };
+    if (encoder.encode(JSON.stringify(envelope)).length > MAX_REQUEST) {
       fail("invalid_request");
     }
-    const frame = new Uint8Array(4 + payload.length);
-    new DataView(frame.buffer).setUint32(0, payload.length);
-    frame.set(payload, 4);
     const finished = new Promise((resolve, reject) => {
       this.pending.set(id, {
         type: operation.type, taskId: operation.task_id, resolve, reject, onAdmitted,
         admitted: false,
-        timer: setTimeout(() => this.close(operation.type === "submit" ? "cleanup_unconfirmed" : "unavailable"), timeout),
+        timer: this.clock.setTimeout(() => this.close(operation.type === "submit" ? "cleanup_unconfirmed" : "unavailable"), timeout),
       });
     });
     this.issued.add(id);
-    this.outgoing.push({ frame, offset: 0 });
-    try { this._flush(); } catch { this.close(); }
+    if (operation.type === "submit") this.active = id;
+    try { this.channel.send(envelope); } catch { this.close(); }
     return { id, finished };
-  }
-
-  _flush() {
-    while (this.outgoing.length && !this.closed) {
-      const next = this.outgoing[0];
-      const bytes = next.frame.subarray(next.offset, next.offset + 8192);
-      let written;
-      try {
-        written = this.output.write(String.fromCharCode(...bytes), bytes.length);
-      } catch (error) {
-        if (error.result !== Cr.NS_BASE_STREAM_WOULD_BLOCK) {
-          throw error;
-        }
-        written = 0;
-      }
-      next.offset += written;
-      if (next.offset === next.frame.length) {
-        this.outgoing.shift();
-      } else {
-        this.output.asyncWait(this, 0, 0, Services.tm.currentThread);
-        return;
-      }
-    }
-  }
-
-  onOutputStreamReady() {
-    try { this._flush(); } catch { this.close(); }
-  }
-
-  onStartRequest() {}
-
-  onStopRequest() {
-    this.close();
-  }
-
-  onDataAvailable(_request, input, _offset, count) {
-    if (this.closed) {
-      return;
-    }
-    const binary = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
-    binary.setInputStream(input);
-    try {
-      while (count) {
-        const length = Math.min(count, 8192);
-        this._consume(new Uint8Array(binary.readByteArray(length)));
-        count -= length;
-      }
-    } catch {
-      this.close("invalid_response");
-    }
-  }
-
-  _consume(bytes) {
-    let offset = 0;
-    while (offset < bytes.length && !this.closed) {
-      if (!this.body) {
-        const length = Math.min(4 - this.headerUsed, bytes.length - offset);
-        this.header.set(bytes.subarray(offset, offset + length), this.headerUsed);
-        this.headerUsed += length;
-        offset += length;
-        if (this.headerUsed !== 4) {
-          continue;
-        }
-        const size = new DataView(this.header.buffer).getUint32(0);
-        if (!size || size > MAX_RESPONSE) {
-          fail("invalid_response");
-        }
-        this.body = new Uint8Array(size);
-        this.bodyUsed = 0;
-      }
-      const length = Math.min(this.body.length - this.bodyUsed, bytes.length - offset);
-      this.body.set(bytes.subarray(offset, offset + length), this.bodyUsed);
-      this.bodyUsed += length;
-      offset += length;
-      if (this.bodyUsed === this.body.length) {
-        const response = JSON.parse(decoder.decode(this.body));
-        this.body = null;
-        this.headerUsed = 0;
-        this._response(response);
-      }
-    }
   }
 
   _response(response) {
@@ -312,7 +225,7 @@ export class VolparossaCooperativeCompute {
       fail("invalid_response");
     }
     this.pending.delete(response.id);
-    clearTimeout(pending.timer);
+    this.clock.clearTimeout(pending.timer);
     if (response.id === this.active) {
       this.active = null;
     }

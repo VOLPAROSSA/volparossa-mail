@@ -21,6 +21,7 @@ MENU = '''    <menuitem id="volparossaCooperativeAI"
 EDITS = {
     "mail/base/content/messenger-menubar.inc.xhtml": [(MENU_ANCHOR, MENU + MENU_ANCHOR)],
     "mail/modules/moz.build": [('    "XULStoreUtils.sys.mjs",\n', '''    "VolparossaCooperativeCompute.sys.mjs",
+    "GeckoComputeChannel.sys.mjs",
     "VolparossaCooperativePanel.sys.mjs",
     "VolparossaMailAI.sys.mjs",
     "XULStoreUtils.sys.mjs",
@@ -32,6 +33,7 @@ EDITS = {
 ''')],
 }
 ADDITIONS = {
+    "mail/modules/GeckoComputeChannel.sys.mjs": "integration/GeckoComputeChannel.sys.mjs",
     "mail/modules/VolparossaCooperativeCompute.sys.mjs": "integration/VolparossaCooperativeCompute.sys.mjs",
     "mail/modules/VolparossaCooperativePanel.sys.mjs": "integration/VolparossaCooperativePanel.sys.mjs",
     "mail/modules/VolparossaMailAI.sys.mjs": "integration/VolparossaMailAI.sys.mjs",

@@ -45,6 +45,21 @@ mail reception remain in development. [Core](https://github.com/VOLPAROSSA/volpa
 The Linux alpha packages paired delivery and pickup. Cooperative AI is developed
 in a separate Thunderbird source overlay that adds **Tools → VOLPAROSSA AI** with
 a core adapter.
+The experimental Linux MailExtension uses the same public-task panel and protocol.
+Build and register it from a stable checkout using a running same-user Core
+`compute public-serve` socket.
+
+```sh
+python3 -B scripts/public_compute_install.py package volparossa-public-ai.xpi
+python3 -B scripts/public_compute_install.py register --socket /absolute/path/to/core-public.sock
+```
+
+In Thunderbird's Add-ons Manager choose **Install Add-on From File**, select
+`volparossa-public-ai.xpi`, then open **VOLPAROSSA AI** from the toolbar.
+The add-on requests native messaging for the registered host. The host checks a
+mode-0600 public service socket in a same-owner mode-0700 directory. Keep the
+checkout and configured socket path stable while using the add-on.
+
 It accepts explicitly reviewed **public** text only: the user must confirm sharing,
 rights and a supported license before dispatch. It does not harvest mail or attachments,
 send private correspondence to compute peers, train on mailbox contents or fall back to

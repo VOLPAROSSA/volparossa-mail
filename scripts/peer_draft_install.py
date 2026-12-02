@@ -3,6 +3,7 @@
 """Package Thunderbird paired mail or register its Linux native host."""
 
 import argparse
+from collections.abc import Iterable
 import gzip
 import json
 import os
@@ -51,20 +52,21 @@ def publish_once(source: Path, destination: Path) -> None:
             raise
 
 
-def package(path: Path) -> None:
+def package_xpi(path: Path, sources: Iterable[Path]) -> None:
     # Fixed ZIP metadata keeps the same extension sources reproducible.
     with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
         with zipfile.ZipFile(tmp, "w") as archive:
-            files = [
-                EXTENSION / name
-                for name in ("manifest.json", "background.js", "draft.html", "draft.css", "draft.mjs")
-            ]
-            for source in [*files, ROOT / "LICENSE"]:
+            for source in (*sources, ROOT / "LICENSE"):
                 entry = zipfile.ZipInfo(source.name)
                 entry.external_attr = 0o100644 << 16
                 archive.writestr(entry, source.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
         tmp.flush()
         publish_once(Path(tmp.name), path)
+
+
+def package(path: Path) -> None:
+    package_xpi(path, (EXTENSION / name for name in
+                       ("manifest.json", "background.js", "draft.html", "draft.css", "draft.mjs")))
 
 
 def bundle(path: Path) -> None:
