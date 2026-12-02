@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/native-public-ai.yml'
+      - 'docs/public-ai-linux.md'
       - 'extensions/volparossa-public-ai/**'
       - 'integration/*Compute*.mjs'
       - 'integration/*Panel*.mjs'
@@ -51,20 +52,26 @@ jobs:
           url=$(jq -er .runtime_inputs.distribution_url third_party/thunderbird-extension-smoke.json)
           curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
             --output build/public-ai/thunderbird.tar.xz "$url"
-          python3 -B scripts/public_compute_install.py package build/public-ai/volparossa-public-ai.xpi
+          python3 -B scripts/public_compute_install.py bundle build/public-ai/volparossa-public-ai-linux.tar.gz
+          cd build/public-ai
+          sha256sum volparossa-public-ai-linux.tar.gz > volparossa-public-ai-linux.tar.gz.sha256
+          sha256sum -c volparossa-public-ai-linux.tar.gz.sha256
+          mkdir package
+          tar -xzf volparossa-public-ai-linux.tar.gz -C package
       - name: Verify native consent, answer rendering and cancellation
         run: |
           sudo unshare --net -- sh -eu -c 'ip link set dev lo up; exec setpriv "$@"' sh \
             --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
             "$(command -v python3)" -B tests/public_ai_thunderbird.py \
-            --archive build/public-ai/thunderbird.tar.xz --xpi build/public-ai/volparossa-public-ai.xpi \
+            --archive build/public-ai/thunderbird.tar.xz --bundle-root build/public-ai/package \
             > build/public-ai/receipt.json
-          jq -e '.passed and .no_unapproved_connection and .native_answer and .native_cancel and .profile_removed and .real_peer_execution == false' build/public-ai/receipt.json
+          jq -e '.passed and .installed_from_bundle and .no_unapproved_connection and .native_answer and .native_cancel and .profile_removed and .real_peer_execution == false' build/public-ai/receipt.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: thunderbird-public-ai-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             build/public-ai/receipt.json
-            build/public-ai/volparossa-public-ai.xpi
+            build/public-ai/volparossa-public-ai-linux.tar.gz
+            build/public-ai/volparossa-public-ai-linux.tar.gz.sha256
           if-no-files-found: error
           retention-days: 14

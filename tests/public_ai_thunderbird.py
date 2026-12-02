@@ -186,7 +186,8 @@ def exercise(driver: Marionette, display: Display, xpi: Path,
 
 
 def run(archive: Path, xpi: Path, trial: PublicTrial = FIXTURE,
-        core_socket: Path | None = None, observer: PeerObserver | None = None) -> dict:
+        core_socket: Path | None = None, observer: PeerObserver | None = None,
+        install_root: Path = ROOT) -> dict:
     assert os.geteuid() != 0 and {name for _, name in socket.if_nameindex()} == {"lo"}
     assert (core_socket is None) == (observer is None)
     pins = json.loads((ROOT / "third_party/thunderbird-extension-smoke.json").read_bytes())["runtime_inputs"]
@@ -208,7 +209,7 @@ def run(archive: Path, xpi: Path, trial: PublicTrial = FIXTURE,
             observation = observer
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                    XDG_RUNTIME_DIR=str(runtime), DISPLAY=":143", MOZ_CRASHREPORTER_DISABLE="1")
-        subprocess.run(["python3", "-B", ROOT / "scripts/public_compute_install.py", "register",
+        subprocess.run(["python3", "-B", install_root / "scripts/public_compute_install.py", "register",
                         "--socket", endpoint], env=env, stdout=subprocess.DEVNULL, check=True, timeout=10)
         (profile / "user.js").write_text("".join(f"user_pref({json.dumps(key)}, {json.dumps(value)});\n"
                                                for key, value in PREFERENCES.items()))
@@ -244,7 +245,9 @@ def run(archive: Path, xpi: Path, trial: PublicTrial = FIXTURE,
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--archive", required=True, type=Path)
-    parser.add_argument("--xpi", required=True, type=Path)
+    install = parser.add_mutually_exclusive_group(required=True)
+    install.add_argument("--xpi", type=Path)
+    install.add_argument("--bundle-root", type=Path)
     parser.add_argument("--core-socket", type=Path)
     parser.add_argument("--public-fixture", type=Path)
     parser.add_argument("--observer-directory", type=Path)
@@ -254,5 +257,10 @@ if __name__ == "__main__":
         parser.error("--core-socket, --public-fixture and --observer-directory are required together")
     trial = FIXTURE if args.public_fixture is None else PublicTrial.read(args.public_fixture)
     observer = None if args.observer_directory is None else PeerObserver(args.observer_directory)
-    print(json.dumps(run(args.archive.resolve(strict=True), args.xpi.resolve(strict=True),
-                         trial, args.core_socket, observer), sort_keys=True))
+    install_root = ROOT if args.bundle_root is None else args.bundle_root.resolve(strict=True)
+    xpi = args.xpi or install_root / "volparossa-public-ai.xpi"
+    receipt = run(args.archive.resolve(strict=True), xpi.resolve(strict=True),
+                  trial, args.core_socket, observer, install_root)
+    if args.bundle_root is not None:
+        receipt["installed_from_bundle"] = True
+    print(json.dumps(receipt, sort_keys=True))

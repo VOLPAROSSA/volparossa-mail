@@ -7,12 +7,14 @@ import os
 from pathlib import Path
 import tempfile
 
-from peer_draft_install import ROOT, package_xpi, publish_once
+from peer_draft_install import ROOT, package_xpi, publish_once, write_bundle
 
 NAME = "org.volparossa.public_compute"
 ADDON_ID = "volparossa-public-ai@volparossa.local"
 HOST = ROOT / "scripts/public_compute_host.py"
 EXTENSION = ROOT / "extensions/volparossa-public-ai"
+BUNDLE_FILES = ("LICENSE", "docs/public-ai-linux.md", "scripts/peer_draft_install.py",
+                "scripts/public_compute_install.py", "scripts/public_compute_host.py")
 
 
 def package(path: Path) -> None:
@@ -21,6 +23,15 @@ def package(path: Path) -> None:
     sources.extend(ROOT / "integration" / name for name in ("VolparossaCooperativeCompute.sys.mjs",
                     "VolparossaCooperativePanel.sys.mjs", "GeckoComputeChannel.sys.mjs", "mail-ai.css"))
     package_xpi(path, sources)
+
+
+def bundle(path: Path) -> None:
+    with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+        xpi = Path(temporary) / "volparossa-public-ai.xpi"
+        package(xpi)
+        sources = {name: ROOT / name for name in BUNDLE_FILES}
+        sources[xpi.name] = xpi
+        write_bundle(path, sources, HOST)
 
 
 def write_once(path: Path, data: bytes) -> None:
@@ -50,6 +61,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Package the Thunderbird public AI add-on or register its Linux host")
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("package").add_argument("xpi", type=Path)
+    actions.add_parser("bundle").add_argument("archive", type=Path)
     actions.add_parser("register").add_argument("--socket", required=True, type=Path)
     args = parser.parse_args()
     os.umask(0o077)
@@ -57,6 +69,9 @@ def main() -> None:
         if args.action == "package":
             package(args.xpi)
             print(args.xpi)
+        elif args.action == "bundle":
+            bundle(args.archive)
+            print(args.archive)
         else:
             print(register(args.socket))
     except (OSError, argparse.ArgumentTypeError) as error:

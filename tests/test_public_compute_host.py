@@ -8,6 +8,8 @@ import select
 import socket
 import struct
 import subprocess
+import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -64,6 +66,35 @@ def native_host(*, socket_mode: int = 0o600):
 
 
 class PublicComputeHost(unittest.TestCase):
+    def test_linux_bundle_registers_its_own_host_without_a_source_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive, package, home = root / "mail-ai.tar.gz", root / "package", root / "home"
+            package.mkdir()
+            home.mkdir()
+            subprocess.run([sys.executable, "-B", HOST.with_name("public_compute_install.py"),
+                            "bundle", archive], check=True, capture_output=True, timeout=5)
+            with tarfile.open(archive, "r:gz") as payload:
+                self.assertEqual(set(payload.getnames()), {
+                    "LICENSE", "docs/public-ai-linux.md", "scripts/peer_draft_install.py",
+                    "scripts/public_compute_install.py", "scripts/public_compute_host.py", "volparossa-public-ai.xpi",
+                })
+                self.assertTrue(all(member.isfile() for member in payload))
+                payload.extractall(package, filter="data")
+            endpoint = root / "core-public.sock"
+            command = [sys.executable, "-B", package / "scripts/public_compute_install.py",
+                       "register", "--socket", endpoint]
+            env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"))
+            for _ in range(2):
+                result = subprocess.run(command, cwd=root, env=env, check=True, capture_output=True, timeout=5)
+                manifest = Path(os.fsdecode(result.stdout).strip())
+                registered = json.loads(manifest.read_bytes())
+                self.assertEqual(registered["path"], str(package / "scripts/public_compute_host.py"))
+                self.assertEqual(registered["allowed_extensions"], ["volparossa-public-ai@volparossa.local"])
+                self.assertTrue(os.access(registered["path"], os.X_OK))
+                setting = home / ".config/volparossa/mail/public-compute-socket"
+                self.assertEqual(setting.read_bytes(), os.fsencode(endpoint) + b"\n")
+
     def test_native_framing_keeps_the_same_core_session_for_cancellation(self) -> None:
         with native_host() as (listener, child):
             with listener.accept()[0] as broker:

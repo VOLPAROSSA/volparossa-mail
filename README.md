@@ -46,8 +46,9 @@ The Linux alpha packages paired delivery and pickup. Cooperative AI is developed
 in a separate Thunderbird source overlay that adds **Tools → VOLPAROSSA AI** with
 a core adapter.
 The experimental Linux MailExtension uses the same public-task panel and protocol.
-Build and register it from a stable checkout using a running same-user Core
-`compute public-serve` socket.
+The [Linux installation guide](docs/public-ai-linux.md) covers the standalone
+package. For a source checkout, build and register it using a running same-user
+Core `compute public-serve` socket.
 
 ```sh
 python3 -B scripts/public_compute_install.py package volparossa-public-ai.xpi
