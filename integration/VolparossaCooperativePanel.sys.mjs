@@ -185,10 +185,13 @@ export function createVolparossaCooperativePanel(document, container, {
     if (!task || destroyed) {
       return;
     }
+    const cancelling = task;
     cancel.disabled = true;
     element.dataset.state = "cancelling";
     status.textContent = "Cancellation requested; waiting for remote worker termination. Public content already shared may remain.";
-    try { await task.cancel(); } catch (error) { if (!destroyed) { report(error); } }
+    try { await cancelling.cancel(); } catch (error) {
+      if (!destroyed && task === cancelling) report(error);
+    }
   });
   return {
     element,

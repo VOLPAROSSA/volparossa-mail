@@ -106,13 +106,17 @@ function document() {
   return {body: new Element("body"), createElement(tag) { const value = new Element(tag); nodes.push(value); return value; },
     get(name) { return nodes.find(node => node.id === "volparossa-public-" + name); }};
 }
-let connects = 0, submissions = 0, closes = 0, finish, reject, submitted;
+let connects = 0, submissions = 0, closes = 0, finish, reject, submitted, lateCancel;
+let holdCancellation = false;
 const FakeClient = {async connect() {
   connects++;
   return {capabilities: caps, submit(input) {
     submissions++; submitted = input; input.onAdmitted();
     return {finished: new Promise((yes, no) => { finish = yes; reject = no; }),
-      cancel: async () => { reject({code: "cancelled"}); }};
+      cancel: async () => {
+        if (holdCancellation) return new Promise((_resolve, rejectCancel) => { lateCancel = rejectCancel; });
+        reject({code: "cancelled"});
+      }};
   }, close() { closes++; }};
 }};
 const {createVolparossaCooperativePanel: panelFor} = load("VolparossaCooperativePanel.sys.mjs", "createVolparossaCooperativePanel",
@@ -150,8 +154,20 @@ async function approve(doc) {
   await doc.get("cancel").emit("click"); await cancelled;
   assert.equal(panel.element.dataset.state, "cancelled"); assert.equal(doc.get("answer").textContent, "");
   assert.ok(doc.get("status").textContent.includes("may remain"));
+  holdCancellation = true;
+  await panel.ask("Third public question", "Third public context");
+  await approve(doc);
+  const completedDuringCancel = doc.get("submit").emit("click");
+  await new Promise(setImmediate);
+  const cancellationReply = doc.get("cancel").emit("click");
+  finish(result);
+  await completedDuringCancel;
+  lateCancel({code: "unavailable"});
+  await cancellationReply;
+  assert.equal(panel.element.dataset.state, "complete");
+  assert.equal(doc.get("answer").textContent, result.output.text);
   panel.destroy(); assert.equal(doc.body.children.length, 0);
-  assert.equal(doc.get("context").value, ""); assert.equal(closes, 2);
+  assert.equal(doc.get("context").value, ""); assert.equal(closes, 3);
   const {createVolparossaMailAI} = load("VolparossaMailAI.sys.mjs", "createVolparossaMailAI",
     {createVolparossaCooperativePanel: panelFor});
   const mailDoc = document(), before = {connects, submissions};

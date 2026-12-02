@@ -13,6 +13,8 @@ import unittest
 
 HOST = Path(__file__).resolve().parents[1] / "scripts/public_compute_host.py"
 REQ = {"version": 1, "id": "a" * 32, "operation": {"type": "capabilities"}}
+SUBMIT = {"type": "submit", "question": "Question", "context": "Public text",
+          "license": "CC0-1.0", "public_content": True, "rights_confirmed": True}
 
 
 def frame(payload: dict, order: str) -> bytes:
@@ -81,9 +83,7 @@ class PublicComputeHost(unittest.TestCase):
                     return child.stdout.read(size)
 
                 self.assertEqual(read_frame(read, "="), event)
-                submitted = {"version": 1, "id": "b" * 32, "operation": {"type": "submit", "question": "Question",
-                             "context": "Public text", "license": "CC0-1.0", "public_content": True,
-                             "rights_confirmed": True}}
+                submitted = {"version": 1, "id": "b" * 32, "operation": SUBMIT}
                 cancel = {"version": 1, "id": "c" * 32, "operation": {"type": "cancel", "task_id": submitted["id"]}}
                 child.stdin.write(frame(submitted, "=") + frame(cancel, "="))
                 self.assertEqual(read_frame(broker.recv, ">"), submitted)
@@ -93,7 +93,7 @@ class PublicComputeHost(unittest.TestCase):
                 self.assertEqual(child.wait(timeout=3), 0)
 
     def test_unapproved_or_out_of_scope_requests_cannot_reach_core(self) -> None:
-        for operation in ({"type": "submit", "public_content": False}, {"type": "logs"},
+        for operation in ({**SUBMIT, "public_content": False}, {**SUBMIT, "rights_confirmed": False}, {"type": "logs"},
                           {"type": "capabilities", "socket": "/alternate"}):
             with self.subTest(operation=operation), native_host() as (listener, child):
                 with listener.accept()[0] as broker:
