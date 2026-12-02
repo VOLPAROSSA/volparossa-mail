@@ -200,6 +200,8 @@ and leave the mailbox in place. External SMTP reception additionally needs a
 trusted receiving host, domain routing, suitable TLS and a reachable endpoint.
 See [Receive Internet mail at an owner-operated gateway](docs/external-smtp.md)
 for the separate public listener, recipient allowlist and delivery checks.
+The isolated [Postfix gateway trial](docs/evidence/README.md#postfix-gateway-and-queue-recovery)
+verified STARTTLS and queued delivery into the reopened Stalwart mailbox.
 
 ### First connector: choose, connect, import
 

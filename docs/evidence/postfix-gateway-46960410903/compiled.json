@@ -1,0 +1,13 @@
+{
+  "community_compiled": true,
+  "profile": "dev",
+  "source_unchanged": true,
+  "executable": "/home/runner/work/volparossa-mail/volparossa-mail/build/stalwart-community/target/debug/stalwart",
+  "sha256": "ef268dc777311c76def33c6b9dbb214eb71b9d1ee85f6a67f9245501b34d6a1f",
+  "bytes": 297275952,
+  "server_executed": false,
+  "receipts": [
+    "fetch-1796242314850787191.json",
+    "compile-1796242323731286855.json"
+  ]
+}
