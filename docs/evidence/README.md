@@ -11,6 +11,23 @@ In both trials the sender clicked Send and a fresh receiving Thunderbird profile
 
 In the second trial two receivers recovered one interrupted import while the Core socket was disconnected. They verified the two providers’ individual signed receipts after the combined confirmation was lost. The watch later reconnected, received another 430-byte message automatically and stopped cleanly. The receipts are in `owner-inbox/peer-mail.json`, `peer-draft.json` and `peer-compose.json` inside the ZIP. [Receiver run](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/44562762968)
 
+## Postfix gateway and queue recovery
+
+Postfix 3.10.13 on Debian 13 accepted two synthetic SMTP messages in an
+isolated container. The sender verified STARTTLS for the intended name and
+rejected an unknown certificate authority and a wrong hostname. Postfix
+refused an unknown local recipient and an unrelated external recipient with
+SMTP 554 before DATA. The gateway address could not reach the private
+Stalwart ports. [Exact run and source](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/46960410903)
+
+The first message arrived with its original MIME. Postfix retained the second
+under the same queue ID while Stalwart was stopped. After the same SQLite
+mailbox reopened, the original MIME arrived once and the queue emptied. The
+archived [gateway receipt](postfix-gateway-46960410903/postfix-gateway.json)
+binds the configuration and tested binary to the original
+[build receipt](postfix-gateway-46960410903/compiled.json). A public deployment
+needs its own listener, DNS and delivery checks.
+
 ## Delivery between independent Core clients
 
 A sender and recipient on separate Core client processes, sockets and network namespaces
@@ -18,7 +35,7 @@ took turns offline. Two providers held the encrypted message. After the receiver
 imported all 90,139 original MIME bytes into Stalwart, both providers signed the
 acknowledgements and the next fetch returned zero messages. The three phases record
 peer identities, route selections, captures and host cleanup. These tests used
-paired delivery inside a disposable twelve-node guest. Public SMTP reception is open.
+paired delivery inside a disposable twelve-node guest.
 
 | Original 36-file archive | Core source | Bytes | Archive SHA-256 |
 | --- | --- | ---: | --- |
