@@ -64,8 +64,12 @@ jobs:
             --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
             "$(command -v python3)" -B tests/public_ai_thunderbird.py \
             --archive build/public-ai/thunderbird.tar.xz --bundle-root build/public-ai/package \
-            > build/public-ai/receipt.json
-          jq -e '.passed and .installed_from_bundle and .no_unapproved_connection and .native_answer and .native_cancel and .profile_removed and .real_peer_execution == false' build/public-ai/receipt.json
+            > build/public-ai/native-receipt.json
+          cd build/public-ai
+          sha256sum --check volparossa-public-ai-linux.tar.gz.sha256
+          read -r archive_sha _ < volparossa-public-ai-linux.tar.gz.sha256
+          jq --arg archive_sha "$archive_sha" '. + {archive_sha256: $archive_sha}' native-receipt.json > receipt.json
+          jq -e '.passed and .installed_from_bundle and .no_unapproved_connection and .native_answer and .native_cancel and .profile_removed and .real_peer_execution == false' receipt.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: thunderbird-public-ai-${{ github.event.pull_request.head.sha || github.sha }}
