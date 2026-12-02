@@ -142,6 +142,8 @@ The unit skips startup if the store is missing or empty. Use
 `sudo systemctl disable --now volparossa-mail.service` to stop automatic startup
 and leave the mailbox in place. External SMTP reception additionally needs a
 trusted receiving host, domain routing, suitable TLS and a reachable endpoint.
+See [Receive Internet mail at an owner-operated gateway](docs/external-smtp.md)
+for the separate public listener, recipient allowlist and delivery checks.
 
 ### First connector: choose, connect, import
 
