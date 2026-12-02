@@ -42,17 +42,52 @@ mail reception remain in development. [Core](https://github.com/VOLPAROSSA/volpa
 
 ## Cooperative intelligence
 
-The Linux alpha packages paired delivery and pickup. Cooperative AI is developed
-in a separate Thunderbird source overlay that adds **Tools → VOLPAROSSA AI** with
-a core adapter.
-The experimental Linux MailExtension uses the same public-task panel and protocol.
-The [Linux installation guide](docs/public-ai-linux.md) covers the standalone
-package. For a source checkout, build and register it using a running same-user
-Core `compute public-serve` socket.
+The experimental Linux MailExtension opens **VOLPAROSSA AI** from the Thunderbird
+toolbar. It uses the public-task panel and protocol also used by the Thunderbird
+source overlay. The [Linux installation guide](docs/public-ai-linux.md) covers the
+separate development package. The published paired-mail alpha provides delivery
+and pickup.
+
+### Start the Core service
+
+Use the same Linux account that runs Thunderbird. You need an active Core client,
+an owner-controlled publisher identity and passphrase file, and the provisioned
+`smollm2-360m-v1` runtime and model directories. The two directories must be
+owner-private. Set the variables below to your existing Core control socket,
+absolute runtime, model, identity and passphrase-file paths, and the matching
+publisher public key.
+[Model and runtime requirements](https://github.com/VOLPAROSSA/volparossa/blob/main/docs/services/DECENTRALIZED_AGENTS.md#initial-executable-backend-development-candidate)
+
+```sh
+ai_runtime="${XDG_RUNTIME_DIR:?}/volparossa-mail-ai"
+ai_state="${XDG_STATE_HOME:-$HOME/.local/state}/volparossa/public-ai"
+mkdir -p -m 0700 -- "$ai_runtime" "$ai_state"
+volparossa --control-socket "${CORE_CONTROL_SOCKET:?}" compute public-serve \
+  --socket "$ai_runtime/public.sock" --state-parent "$ai_state" \
+  --runtime-root "${CORE_AI_RUNTIME_ROOT:?}" --model-root "${CORE_AI_MODEL_ROOT:?}" \
+  --identity "${CORE_AI_IDENTITY:?}" --passphrase-file "${CORE_AI_PASSPHRASE_FILE:?}" \
+  --publisher-key "${CORE_AI_PUBLISHER_KEY:?}" --model-profile smollm2-360m-v1 \
+  --discover-peers --refine-incomplete --refinement-levels 4 \
+  --max-seconds 600 --max-task-seconds 2400 --threads 2 --execute
+```
+
+Keep the service running while using the panel. Core requires absolute paths
+without symlinks for the socket and state directories, owned by the account
+with mode 0700.
+Discovery enrolls compatible peers for each task. The operator can instead
+supply two to four distinct, compatible `--provider-key` values in place of
+`--discover-peers`. [Public peer selection](https://github.com/VOLPAROSSA/volparossa/blob/main/docs/COOPERATIVE_BROWSER.md)
+
+### Connect Thunderbird
+
+Use `${XDG_RUNTIME_DIR}/volparossa-mail-ai/public.sock` as the socket path when
+following the package guide. From a source checkout, package and register the
+extension in another terminal:
 
 ```sh
 python3 -B scripts/public_compute_install.py package volparossa-public-ai.xpi
-python3 -B scripts/public_compute_install.py register --socket /absolute/path/to/core-public.sock
+python3 -B scripts/public_compute_install.py register \
+  --socket "${XDG_RUNTIME_DIR:?}/volparossa-mail-ai/public.sock"
 ```
 
 In Thunderbird's Add-ons Manager choose **Install Add-on From File**, select
@@ -67,9 +102,14 @@ send private correspondence to compute peers, train on mailbox contents or fall 
 a cloud service. The present public compute endpoint does not provide confidential peer
 inference.
 
-This is not a native Thunderbird Assist provider replacement. ThunderAI is being evaluated
-as an alternative mail-facing interface; it is not yet bundled or connected. Source tests
-and an exact upstream overlay do not prove a working Thunderbird/peer deployment.
+The [native package test](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/46939219557)
+installed the extracted Linux bundle and exercised consent, answer display and
+cancellation with a synthetic broker. In the
+[live peer trial](https://github.com/VOLPAROSSA/volparossa/actions/runs/46933622165),
+Thunderbird displayed an answer from two real peers and cancelled a separate live
+task. The topology reported a route-continuity failure after the panel finished.
+Full route acceptance is tracked in [Core PR #494](https://github.com/VOLPAROSSA/volparossa/pull/494).
+Thunderbird Assist and the evaluation of ThunderAI are separate from this integration.
 
 ## Own your mailbox
 
