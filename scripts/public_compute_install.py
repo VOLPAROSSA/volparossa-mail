@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -34,12 +35,12 @@ def bundle(path: Path) -> None:
         write_bundle(path, sources, HOST)
 
 
-def write_once(path: Path, data: bytes) -> None:
+def write_once(path: Path, data: bytes) -> bool:
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent) as staged:
         staged.write(data)
         staged.flush()
-        publish_once(Path(staged.name), path)
+        return publish_once(Path(staged.name), path)
 
 
 def register(socket: Path) -> Path:
@@ -52,8 +53,24 @@ def register(socket: Path) -> Path:
                 "path": str(HOST), "type": "stdio", "allowed_extensions": [ADDON_ID]}
     if not os.access(HOST, os.X_OK):
         raise OSError("the public compute native host must be executable")
-    write_once(config / "public-compute-socket", encoded + b"\n")
-    write_once(target, (json.dumps(manifest, indent=2) + "\n").encode())
+    data = (json.dumps(manifest, indent=2) + "\n").encode()
+    setting = config / "public-compute-socket"
+    target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if os.path.lexists(target) and (target.is_symlink() or not target.is_file()
+                or target.stat().st_size != len(data) or target.read_bytes() != data):
+            raise FileExistsError("a different native host is already registered at " + str(target))
+        created = write_once(setting, encoded + b"\n")
+        try:
+            write_once(target, data)
+        except BaseException:
+            if created:
+                setting.unlink(missing_ok=True)
+            raise
+    finally:
+        os.close(directory)
     return target
 
 

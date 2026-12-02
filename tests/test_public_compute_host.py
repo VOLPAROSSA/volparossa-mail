@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import runpy
 import select
 import socket
 import struct
@@ -12,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 HOST = Path(__file__).resolve().parents[1] / "scripts/public_compute_host.py"
 REQ = {"version": 1, "id": "a" * 32, "operation": {"type": "capabilities"}}
@@ -85,6 +87,16 @@ class PublicComputeHost(unittest.TestCase):
             command = [sys.executable, "-B", package / "scripts/public_compute_install.py",
                        "register", "--socket", endpoint]
             env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"))
+            target = home / ".mozilla/native-messaging-hosts/org.volparossa.public_compute.json"
+            target.parent.mkdir(parents=True)
+            existing = b'{"path": "/previous/native-host"}\n'
+            target.write_bytes(existing)
+            setting = home / ".config/volparossa/mail/public-compute-socket"
+            rejected = subprocess.run(command, cwd=root, env=env, capture_output=True, timeout=5)
+            self.assertEqual(rejected.returncode, 2)
+            self.assertEqual(target.read_bytes(), existing)
+            self.assertFalse(setting.exists())
+            target.unlink()
             for _ in range(2):
                 result = subprocess.run(command, cwd=root, env=env, check=True, capture_output=True, timeout=5)
                 manifest = Path(os.fsdecode(result.stdout).strip())
@@ -92,8 +104,34 @@ class PublicComputeHost(unittest.TestCase):
                 self.assertEqual(registered["path"], str(package / "scripts/public_compute_host.py"))
                 self.assertEqual(registered["allowed_extensions"], ["volparossa-public-ai@volparossa.local"])
                 self.assertTrue(os.access(registered["path"], os.X_OK))
-                setting = home / ".config/volparossa/mail/public-compute-socket"
                 self.assertEqual(setting.read_bytes(), os.fsencode(endpoint) + b"\n")
+
+    def test_registration_discards_only_its_new_setting_if_manifest_publish_fails(self) -> None:
+        with mock.patch.object(sys, "path", [str(HOST.parent), *sys.path]):
+            installer = runpy.run_path(str(HOST.with_name("public_compute_install.py")))
+        register = installer["register"]
+        write_once = installer["write_once"]
+
+        def fail_manifest(path, data):
+            if path.name == "org.volparossa.public_compute.json":
+                raise PermissionError("fixture refused manifest publication")
+            return write_once(path, data)
+
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            config = home / ".config"
+            endpoint = home / "core-public.sock"
+            setting = config / "volparossa/mail/public-compute-socket"
+            with mock.patch.dict(os.environ, HOME=folder, XDG_CONFIG_HOME=str(config)), \
+                    mock.patch.dict(register.__globals__, write_once=fail_manifest):
+                with self.assertRaises(PermissionError):
+                    register(endpoint)
+                self.assertFalse(setting.exists())
+                original = os.fsencode(endpoint) + b"\n"
+                write_once(setting, original)
+                with self.assertRaises(PermissionError):
+                    register(endpoint)
+                self.assertEqual(setting.read_bytes(), original)
 
     def test_native_framing_keeps_the_same_core_session_for_cancellation(self) -> None:
         with native_host() as (listener, child):

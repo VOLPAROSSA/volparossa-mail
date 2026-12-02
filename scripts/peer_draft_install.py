@@ -41,7 +41,7 @@ BUNDLE_FILES: Final = (
 )
 
 
-def publish_once(source: Path, destination: Path) -> None:
+def publish_once(source: Path, destination: Path) -> bool:
     """Publish atomically, allowing another installer to finish the same file."""
     try:
         os.link(source, destination)
@@ -50,6 +50,8 @@ def publish_once(source: Path, destination: Path) -> None:
                 or destination.stat().st_size != source.stat().st_size
                 or destination.read_bytes() != source.read_bytes()):
             raise
+        return False
+    return True
 
 
 def package_xpi(path: Path, sources: Iterable[Path]) -> None:
