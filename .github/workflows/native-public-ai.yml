@@ -16,6 +16,7 @@ on:
       - 'scripts/*thunderbird*.py'
       - 'scripts/smoke_stalwart.py'
       - 'tests/public_ai_thunderbird.py'
+      - 'tests/public_ai_peer_trial.py'
       - 'tests/test_public_compute_host.py'
       - 'third_party/thunderbird-extension-smoke.json'
 

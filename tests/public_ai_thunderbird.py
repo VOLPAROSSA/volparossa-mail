@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 from test_public_compute_host import frame, read_frame
+from public_ai_peer_trial import PeerObserver
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -96,7 +97,7 @@ def broker(listener: socket.socket, *, cancel: bool) -> None:
 
 
 def exercise(driver: Marionette, display: Display, xpi: Path,
-             trial: PublicTrial, listener: socket.socket | None) -> dict:
+             trial: PublicTrial, observation: PeerObserver | socket.socket) -> dict:
     capabilities = driver.command("WebDriver:NewSession", capabilities={"alwaysMatch": {}})["capabilities"]
     assert capabilities["browserVersion"] == "157.0" and capabilities["moz:buildID"] == "20260928193122"
     driver.command("Marionette:SetContext", value="chrome")
@@ -119,24 +120,36 @@ def exercise(driver: Marionette, display: Display, xpi: Path,
     def state() -> str:
         return driver.page("return document.querySelector(arguments[0]).dataset.state", PANEL)
 
-    for cancel in ((False, True) if listener is not None else (False,)):
+    listener = observation if isinstance(observation, socket.socket) else None
+    observer = observation if isinstance(observation, PeerObserver) else None
+    receipt = {}
+    for cancel in (False, True):
         for name, value in (("question", trial.question), ("context", trial.context), ("license", trial.license)):
             driver.page(FIELD, field(name), value)
         assert driver.page("return document.querySelector(arguments[0]).disabled", field("submit"))
         if listener is not None:
             assert not select.select([listener], [], [], 0)[0]
+        if observer is not None and not cancel:
+            observer.mark("pre-consent.json", "prefill_without_dispatch")
+            wait_for(lambda: observer.authorized("authorize.json", "allow_explicit_public_submit"), 30)
         click("rights")
         assert driver.page("return document.querySelector(arguments[0]).disabled", field("submit"))
         click("consent")
         wait_for(lambda: not driver.page("return document.querySelector(arguments[0]).disabled", field("submit")))
-        if listener is None:
+        if observer is not None:
             click("submit")
+            if cancel:
+                wait_for(lambda: state() == "running")
+                observer.mark("cancel-admitted.json", "public_cancel_target_admitted")
+                wait_for(lambda: observer.authorized("cancel-authorize.json", "allow_scoped_public_cancel"), 90)
+                click("cancel")
             def terminal_state() -> str | None:
                 current = state()
                 return current if current in ("complete", "incomplete", "error", "cancelled") else None
 
             terminal = wait_for(terminal_state, 2440)
-            assert terminal == "complete", f"Core-backed Mail trial ended in {terminal}"
+            expected = "cancelled" if cancel else "complete"
+            assert terminal == expected, f"Core-backed Mail trial ended in {terminal}"
         else:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 observed = pool.submit(broker, listener, cancel=cancel)
@@ -147,6 +160,7 @@ def exercise(driver: Marionette, display: Display, xpi: Path,
                 wait_for(lambda: state() == ("cancelled" if cancel else "complete"))
                 observed.result(timeout=15)
         answer = driver.page("return document.querySelector(arguments[0]).textContent", field("answer"))
+        task_id = driver.page("return document.querySelector(arguments[0]).dataset.taskId", PANEL)
         if not cancel:
             result = driver.page(
                 "const data = document.querySelector(arguments[0]).dataset;"
@@ -154,8 +168,16 @@ def exercise(driver: Marionette, display: Display, xpi: Path,
             )
             peers, levels, cleanup = result
             assert answer.strip() and 1 <= peers <= 4 and 0 <= levels <= 16 and cleanup
+            bindings = driver.page("return JSON.parse(document.querySelector(arguments[0]).dataset.publicResult)", PANEL)
             receipt = {"answer_sha256": hashlib.sha256(answer.encode()).hexdigest(),
-                       "contributing_peers": peers, "synthesis_levels": levels, "cleanup_confirmed": True}
+                       "contributing_peers": peers, "synthesis_levels": levels, "cleanup_confirmed": True,
+                       "first_task_id": task_id, "first_result": bindings}
+            if observer is not None:
+                observer.mark("result-received.json", "public_result_received")
+                wait_for(lambda: observer.authorized("result-verified.json", "public_result_verified"), 45)
+        else:
+            assert answer == ""
+            receipt["cancel_task_id"] = task_id
         if listener is not None:
             assert answer == ("" if cancel else ANSWER)
     driver.command("Addon:Uninstall", id=ADDON)
@@ -163,8 +185,10 @@ def exercise(driver: Marionette, display: Display, xpi: Path,
     return receipt
 
 
-def run(archive: Path, xpi: Path, trial: PublicTrial = FIXTURE, core_socket: Path | None = None) -> dict:
+def run(archive: Path, xpi: Path, trial: PublicTrial = FIXTURE,
+        core_socket: Path | None = None, observer: PeerObserver | None = None) -> dict:
     assert os.geteuid() != 0 and {name for _, name in socket.if_nameindex()} == {"lo"}
+    assert (core_socket is None) == (observer is None)
     pins = json.loads((ROOT / "third_party/thunderbird-extension-smoke.json").read_bytes())["runtime_inputs"]
     with tempfile.TemporaryDirectory(prefix="vp-ai-", dir="/tmp") as tmp, ExitStack() as cleanup:
         work = Path(tmp)
@@ -173,13 +197,15 @@ def run(archive: Path, xpi: Path, trial: PublicTrial = FIXTURE, core_socket: Pat
         for path in (home, profile, runtime):
             path.mkdir(mode=0o700)
         endpoint = core_socket if core_socket is not None else work / "public.sock"
-        listener = None
         if core_socket is None:
             listener = cleanup.enter_context(socket.socket(socket.AF_UNIX))
             listener.bind(str(endpoint))
             endpoint.chmod(0o600)
             listener.listen(1)
             listener.settimeout(12)
+            observation = listener
+        else:
+            observation = observer
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                    XDG_RUNTIME_DIR=str(runtime), DISPLAY=":143", MOZ_CRASHREPORTER_DISABLE="1")
         subprocess.run(["python3", "-B", ROOT / "scripts/public_compute_install.py", "register",
@@ -204,14 +230,14 @@ def run(archive: Path, xpi: Path, trial: PublicTrial = FIXTURE, core_socket: Pat
             os.environ["DISPLAY"] = env["DISPLAY"]
             display = Display()
             cleanup.callback(display.x.XCloseDisplay, display.display)
-            receipt = exercise(Marionette(stream), display, xpi, trial, listener)
+            receipt = exercise(Marionette(stream), display, xpi, trial, observation)
         assert thunderbird.wait(timeout=25) == 0 and not port_open(2828)
     assert not work.exists()
     return {"passed": True, "broker": "core-public-service" if core_socket is not None else "synthetic-public-wire-fixture",
             "native_answer": True, "profile_removed": True, "xpi_sha256": hashlib.sha256(xpi.read_bytes()).hexdigest(),
             "question_sha256": hashlib.sha256(trial.question.encode()).hexdigest(),
             "context_sha256": hashlib.sha256(trial.context.encode()).hexdigest(),
-            "no_unapproved_connection": core_socket is None, "native_cancel": core_socket is None,
+            "no_unapproved_connection": core_socket is None, "native_cancel": True,
             "real_peer_execution": False, **receipt}
 
 
@@ -221,9 +247,12 @@ if __name__ == "__main__":
     parser.add_argument("--xpi", required=True, type=Path)
     parser.add_argument("--core-socket", type=Path)
     parser.add_argument("--public-fixture", type=Path)
+    parser.add_argument("--observer-directory", type=Path)
     args = parser.parse_args()
-    if (args.core_socket is None) != (args.public_fixture is None):
-        parser.error("--core-socket and --public-fixture are required together")
+    inputs = (args.core_socket, args.public_fixture, args.observer_directory)
+    if any(value is not None for value in inputs) and not all(value is not None for value in inputs):
+        parser.error("--core-socket, --public-fixture and --observer-directory are required together")
     trial = FIXTURE if args.public_fixture is None else PublicTrial.read(args.public_fixture)
+    observer = None if args.observer_directory is None else PeerObserver(args.observer_directory)
     print(json.dumps(run(args.archive.resolve(strict=True), args.xpi.resolve(strict=True),
-                         trial, args.core_socket), sort_keys=True))
+                         trial, args.core_socket, observer), sort_keys=True))

@@ -112,7 +112,8 @@ const FakeClient = {async connect() {
   connects++;
   return {capabilities: caps, submit(input) {
     submissions++; submitted = input; input.onAdmitted();
-    return {finished: new Promise((yes, no) => { finish = yes; reject = no; }),
+    return {id: submissions.toString(16).padStart(32, "0"),
+      finished: new Promise((yes, no) => { finish = yes; reject = no; }),
       cancel: async () => {
         if (holdCancellation) return new Promise((_resolve, rejectCancel) => { lateCancel = rejectCancel; });
         reject({code: "cancelled"});
@@ -145,8 +146,12 @@ async function approve(doc) {
   assert.equal(doc.get("answer").textContent, result.output.text);
   assert.equal(doc.get("answer").children.length, 0);
   assert.equal(panel.element.dataset.peerCount, "2"); assert.equal(panel.element.dataset.state, "complete");
+  assert.equal(JSON.parse(panel.element.dataset.publicResult).source_manifest_id, result.source_manifest_id);
+  assert.deepEqual(JSON.parse(panel.element.dataset.publicResult).provider_keys, result.provider_keys);
   assert.equal(doc.get("consent").checked, false); assert.equal(doc.get("submit").disabled, true);
   await panel.ask("Second public question", "Second public context");
+  assert.equal(panel.element.dataset.publicResult, undefined);
+  assert.equal(panel.element.dataset.taskId, undefined);
   assert.equal(submissions, 1); assert.equal(doc.get("license").value, "");
   await approve(doc);
   const cancelled = doc.get("submit").emit("click");
