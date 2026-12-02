@@ -45,6 +45,7 @@ jobs:
         run: |
           sudo apt-get -c "$ARCHIVE_CONFIG" install -y --no-install-recommends \
             bubblewrap clang libclang-dev pkg-config cmake gcc g++ make libssl-dev protobuf-compiler
+          mkdir -p build
           python3 -B scripts/prepare_stalwart.py --fetch --output build/stalwart-0.16.24
           python3 -B scripts/prepare_stalwart_toolchain.py --fetch --output build/stalwart-rust-1.98.1
           python3 -B scripts/build_stalwart.py --fetch --output build/stalwart-community | tee build/compile.jsonl
