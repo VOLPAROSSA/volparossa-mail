@@ -6,7 +6,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/native-owner-gateway.yml'
-      - 'docs/external-smtp.md'
+      - 'packaging/postfix/owner-gateway.cf'
       - 'packaging/systemd/**'
       - 'scripts/*stalwart*.py'
       - 'tests/owner-gateway.Dockerfile'

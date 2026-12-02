@@ -21,35 +21,11 @@ uses a separate delivery path. [Postfix TLS policy](https://manpages.debian.org/
    to the host. TCP 25 must be reachable through the operator's network and
    provider. Obtain a server certificate for the public MX name. The port
    exposed for this path is TCP 25.
-3. Use the settings below with the distribution's normal SMTP listener and
-   SMTP relay transport. Replace the example domain, local address and
-   certificate paths. Use a recipient table containing each actual
-   Stalwart mailbox for that domain.
-
-```ini
-myhostname = mx.example.org
-mydomain = example.org
-inet_interfaces = 192.0.2.10
-inet_protocols = ipv4
-smtp_bind_address = 0.0.0.0
-mydestination =
-mynetworks = 127.0.0.0/8
-recipient_delimiter =
-authorized_mailq_users = root
-authorized_submit_users =
-
-relay_domains = example.org
-relay_recipient_maps = hash:/etc/postfix/volparossa_recipients
-relay_transport = relay:[127.0.0.1]:2525
-smtpd_relay_before_recipient_restrictions = yes
-smtpd_relay_restrictions = reject_unauth_destination
-smtpd_recipient_restrictions = reject_non_fqdn_recipient, check_recipient_access hash:/etc/postfix/volparossa_recipients, reject
-smtpd_sasl_auth_enable = no
-
-smtpd_tls_security_level = may
-smtpd_tls_cert_file = /etc/postfix/tls/mx-chain.pem
-smtpd_tls_key_file = /etc/postfix/tls/mx-key.pem
-```
+3. Use the [tested gateway settings](../packaging/postfix/owner-gateway.cf)
+   in the dedicated instance's `main.cf` with the distribution's normal
+   SMTP listener and relay transport. Replace the example domain, local
+   address and certificate paths. Use a recipient table containing each
+   actual Stalwart mailbox for that domain.
 
 In `/etc/postfix/volparossa_recipients`, list complete addresses. Keep the
 table free of wildcard entries and compile it after each change.
@@ -99,6 +75,7 @@ for transports the gateway serves. If the owner host is offline, sending
 servers may retry within their own queue lifetimes. Any secondary MX
 that accepts ordinary messages becomes an additional trusted receiver.
 
-The current [hosted Thunderbird evidence](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/46932598211)
-covers loopback SMTP and paired Mail. Verify the public gateway and DNS
-for each deployment.
+The [isolated Postfix and Stalwart trial](evidence/README.md#postfix-gateway-and-queue-recovery)
+verified STARTTLS for its test MX name, recipient restrictions and
+exactly-once delivery of a queued message after mailbox restart. Verify
+the public listener, DNS and delivery for each deployment.
