@@ -23,6 +23,8 @@ from smoke_thunderbird_stalwart import PREFERENCES, port_open, retire, stage_thu
 from thunderbird_import_ui import CENTER, FIELD, Display, Marionette, wait_for
 
 ADDON = "volparossa-public-ai@volparossa.local"
+PAIRED_ADDON = "volparossa-peer-draft@volparossa.local"
+PAIRED_HOST = "org.volparossa.peer_mail"
 PANEL = "#volparossa-cooperative-compute"
 QUESTION = "Summarize this public example."
 TEXT = "The public garden opens on Sundays."
@@ -97,13 +99,19 @@ def broker(listener: socket.socket, *, cancel: bool) -> None:
 
 
 def exercise(driver: Marionette, display: Display, xpi: Path,
-             trial: PublicTrial, observation: PeerObserver | socket.socket) -> dict:
+             trial: PublicTrial, observation: PeerObserver | socket.socket, paired_xpi: Path | None = None) -> dict:
     capabilities = driver.command("WebDriver:NewSession", capabilities={"alwaysMatch": {}})["capabilities"]
     assert capabilities["browserVersion"] == "157.0" and capabilities["moz:buildID"] == "20260928193122"
     driver.command("Marionette:SetContext", value="chrome")
+    paired_button = f"button[extension='{PAIRED_ADDON}']"
+    if paired_xpi is not None:
+        assert driver.command("Addon:Install", path=str(paired_xpi), temporary=False) == PAIRED_ADDON
+        wait_for(lambda: driver.chrome("return !!document.querySelector(arguments[0])", paired_button))
     assert driver.command("Addon:Install", path=str(xpi), temporary=False) == ADDON
     button = f"button[extension='{ADDON}']"
     wait_for(lambda: driver.chrome("return !!document.querySelector(arguments[0])", button))
+    if paired_xpi is not None:
+        assert driver.chrome("return !!document.querySelector(arguments[0])", paired_button)
     if driver.chrome("return document.elementFromPoint(850,20)?.tagName.toLowerCase()==='account-hub-container'"):
         display.click(938, 206)
     display.click(*driver.chrome(CENTER, button))
@@ -181,15 +189,30 @@ def exercise(driver: Marionette, display: Display, xpi: Path,
         if listener is not None:
             assert answer == ("" if cancel else ANSWER)
     driver.command("Addon:Uninstall", id=ADDON)
+    if paired_xpi is not None:
+        wait_for(lambda: not driver.chrome("return !!document.querySelector(arguments[0])", button))
+        display.click(*driver.chrome(CENTER, paired_button))
+        wait_for(lambda: driver.chrome("const uri = document.getElementById('tabmail')?.currentTabInfo?.browser?"
+                                       ".currentURI.spec; return uri?.startsWith('moz-extension:') && "
+                                       "uri.includes('/draft.html?tab=');"))
+        wait_for(lambda: driver.page("return document.title === 'Send to a paired contact' && "
+                                     "document.querySelector('#send')?.disabled === true"))
+        receipt["paired_addon_coexists"] = True
     driver.command("Marionette:Quit", flags=["eAttemptQuit"])
     return receipt
 
 
+def paired_registration(home: Path) -> tuple[bytes, Path]:
+    directory = home / ".mozilla/native-messaging-hosts"
+    return (directory / (PAIRED_HOST + ".json")).read_bytes(), (directory / (PAIRED_HOST + ".node")).readlink()
+
+
 def run(archive: Path, xpi: Path, trial: PublicTrial = FIXTURE,
         core_socket: Path | None = None, observer: PeerObserver | None = None,
-        install_root: Path = ROOT) -> dict:
+        install_root: Path = ROOT, paired_root: Path | None = None, paired_node: Path | None = None) -> dict:
     assert os.geteuid() != 0 and {name for _, name in socket.if_nameindex()} == {"lo"}
     assert (core_socket is None) == (observer is None)
+    assert (paired_root is None) == (paired_node is None)
     pins = json.loads((ROOT / "third_party/thunderbird-extension-smoke.json").read_bytes())["runtime_inputs"]
     with tempfile.TemporaryDirectory(prefix="vp-ai-", dir="/tmp") as tmp, ExitStack() as cleanup:
         work = Path(tmp)
@@ -209,8 +232,19 @@ def run(archive: Path, xpi: Path, trial: PublicTrial = FIXTURE,
             observation = observer
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                    XDG_RUNTIME_DIR=str(runtime), DISPLAY=":143", MOZ_CRASHREPORTER_DISABLE="1")
+        paired_xpi = None
+        paired_before = None
+        if paired_root is not None and paired_node is not None:
+            paired_xpi = (paired_root / "volparossa-peer-draft.xpi").resolve(strict=True)
+            subprocess.run(["python3", "-B", paired_root / "scripts/peer_draft_install.py", "register",
+                            "--node", paired_node], env=env, stdout=subprocess.DEVNULL, check=True, timeout=10)
+            paired_before = paired_registration(home)
+            assert json.loads(paired_before[0])["allowed_extensions"] == [PAIRED_ADDON]
+            assert paired_before[1] == paired_node.resolve(strict=True)
         subprocess.run(["python3", "-B", install_root / "scripts/public_compute_install.py", "register",
                         "--socket", endpoint], env=env, stdout=subprocess.DEVNULL, check=True, timeout=10)
+        if paired_before is not None:
+            assert paired_registration(home) == paired_before
         (profile / "user.js").write_text("".join(f"user_pref({json.dumps(key)}, {json.dumps(value)});\n"
                                                for key, value in PREFERENCES.items()))
 
@@ -231,8 +265,11 @@ def run(archive: Path, xpi: Path, trial: PublicTrial = FIXTURE,
             os.environ["DISPLAY"] = env["DISPLAY"]
             display = Display()
             cleanup.callback(display.x.XCloseDisplay, display.display)
-            receipt = exercise(Marionette(stream), display, xpi, trial, observation)
+            receipt = exercise(Marionette(stream), display, xpi, trial, observation, paired_xpi)
         assert thunderbird.wait(timeout=25) == 0 and not port_open(2828)
+        if paired_before is not None:
+            assert paired_registration(home) == paired_before
+            receipt["paired_native_registration_preserved"] = True
     assert not work.exists()
     return {"passed": True, "broker": "core-public-service" if core_socket is not None else "synthetic-public-wire-fixture",
             "native_answer": True, "profile_removed": True, "xpi_sha256": hashlib.sha256(xpi.read_bytes()).hexdigest(),
@@ -251,16 +288,21 @@ if __name__ == "__main__":
     parser.add_argument("--core-socket", type=Path)
     parser.add_argument("--public-fixture", type=Path)
     parser.add_argument("--observer-directory", type=Path)
+    parser.add_argument("--paired-bundle-root", type=Path)
+    parser.add_argument("--paired-node", type=Path)
     args = parser.parse_args()
     inputs = (args.core_socket, args.public_fixture, args.observer_directory)
     if any(value is not None for value in inputs) and not all(value is not None for value in inputs):
         parser.error("--core-socket, --public-fixture and --observer-directory are required together")
+    if (args.paired_bundle_root is None) != (args.paired_node is None):
+        parser.error("--paired-bundle-root and --paired-node are required together")
     trial = FIXTURE if args.public_fixture is None else PublicTrial.read(args.public_fixture)
     observer = None if args.observer_directory is None else PeerObserver(args.observer_directory)
     install_root = ROOT if args.bundle_root is None else args.bundle_root.resolve(strict=True)
     xpi = args.xpi or install_root / "volparossa-public-ai.xpi"
     receipt = run(args.archive.resolve(strict=True), xpi.resolve(strict=True),
-                  trial, args.core_socket, observer, install_root)
+                  trial, args.core_socket, observer, install_root,
+                  args.paired_bundle_root.resolve(strict=True) if args.paired_bundle_root else None, args.paired_node)
     if args.bundle_root is not None:
         receipt["installed_from_bundle"] = True
     print(json.dumps(receipt, sort_keys=True))

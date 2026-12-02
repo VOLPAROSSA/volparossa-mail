@@ -52,8 +52,15 @@ jobs:
           url=$(jq -er .runtime_inputs.distribution_url third_party/thunderbird-extension-smoke.json)
           curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
             --output build/public-ai/thunderbird.tar.xz "$url"
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
+            --max-filesize 131072 --max-time 60 --output build/public-ai/volparossa-paired-mail-linux.tar.gz \
+            https://github.com/VOLPAROSSA/volparossa-mail/releases/download/v0.1.2-alpha.1/volparossa-paired-mail-linux.tar.gz
           python3 -B scripts/public_compute_install.py bundle build/public-ai/volparossa-public-ai-linux.tar.gz
           cd build/public-ai
+          echo '2a3a515d6ca88307184b32bd6db98fb17328ed1c1cb8b3df611f7f8bddf29d89  volparossa-paired-mail-linux.tar.gz' > paired-release.sha256
+          sha256sum --check paired-release.sha256
+          mkdir paired-package
+          tar -xzf volparossa-paired-mail-linux.tar.gz -C paired-package
           sha256sum volparossa-public-ai-linux.tar.gz > volparossa-public-ai-linux.tar.gz.sha256
           sha256sum -c volparossa-public-ai-linux.tar.gz.sha256
           mkdir package
@@ -64,12 +71,16 @@ jobs:
             --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
             "$(command -v python3)" -B tests/public_ai_thunderbird.py \
             --archive build/public-ai/thunderbird.tar.xz --bundle-root build/public-ai/package \
+            --paired-bundle-root build/public-ai/paired-package --paired-node "$(command -v node)" \
             > build/public-ai/native-receipt.json
           cd build/public-ai
           sha256sum --check volparossa-public-ai-linux.tar.gz.sha256
+          sha256sum --check paired-release.sha256
           read -r archive_sha _ < volparossa-public-ai-linux.tar.gz.sha256
-          jq --arg archive_sha "$archive_sha" '. + {archive_sha256: $archive_sha}' native-receipt.json > receipt.json
-          jq -e '.passed and .installed_from_bundle and .no_unapproved_connection and .native_answer and .native_cancel and .profile_removed and .real_peer_execution == false' receipt.json
+          read -r paired_sha _ < paired-release.sha256
+          jq --arg archive_sha "$archive_sha" --arg paired_sha "$paired_sha" \
+            '. + {archive_sha256: $archive_sha, paired_package_sha256: $paired_sha}' native-receipt.json > receipt.json
+          jq -e '.passed and .installed_from_bundle and .no_unapproved_connection and .native_answer and .native_cancel and .profile_removed and .real_peer_execution == false and .paired_addon_coexists == true and .paired_native_registration_preserved == true' receipt.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: thunderbird-public-ai-${{ github.event.pull_request.head.sha || github.sha }}
