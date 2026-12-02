@@ -30,12 +30,13 @@ from peer_mail_guest import (
     owner_server,
 )
 import owner_service_guest as mailbox
+from stalwart_owner_smtp import SMTP_PORT, inbox_mime
 from smoke_stalwart import MAIL, call
 from thunderbird_owner_inbox import issue_test_certificate
 from smoke_thunderbird_stalwart import PREFERENCES, port_open, retire
 from thunderbird_import_ui import CENTER, Display, Marionette, wait_for
 from thunderbird_owner_inbox import PANE
-from thunderbird_composed_draft import save_in_composer
+from thunderbird_composed_draft import SMTP_BODY, SMTP_SUBJECT, save_in_composer, send_in_composer
 
 ADDON = "volparossa-peer-draft@volparossa.local"
 CREATE = """
@@ -107,6 +108,30 @@ def launched(args):
         yield child
     finally:
         assert retire(child), "test process did not retire"
+
+
+@contextlib.contextmanager
+def sender_ui(profile):
+    os.environ.update(HOME=str(profile.parent / "home"), XDG_RUNTIME_DIR=str(profile.parent / "runtime"))
+    with launched(["/opt/Xvfb", ":143", "-screen", "0", "1280x960x24", "-nolisten", "tcp"]):
+        wait_for(lambda: Path("/tmp/.X11-unix/X143").exists())
+        with launched(["dbus-run-session", "--", "/opt/thunderbird/thunderbird", "--no-remote",
+                       "--profile", str(profile), "--marionette", "--remote-allow-system-access"]) as client:
+            wait_for(lambda: port_open(2828), 30)
+            with socket.create_connection(("127.0.0.1", 2828), timeout=15) as sock, sock.makefile("rwb") as stream:
+                driver = Marionette(stream)
+                caps = driver.command(
+                    "WebDriver:NewSession",
+                    capabilities={"alwaysMatch": {"unhandledPromptBehavior": "ignore"}},
+                )["capabilities"]
+                assert caps["browserVersion"] == "157.0" and caps["moz:buildID"] == "20260928193122"
+                screen = Display()
+                try:
+                    yield driver, screen
+                finally:
+                    screen.x.XCloseDisplay(screen.display)
+                driver.command("Marionette:Quit", flags=["eAttemptQuit"])
+            assert client.wait(timeout=30) == 0
 
 
 def click_draft(driver, screen, source, compose):
@@ -235,7 +260,38 @@ def review(driver, screen, uri, subject, message_id):
     assert driver.page('return document.querySelector("#subject").textContent') == subject
 
 
-def receive_in_inbox(work, recipient_profile, invitation, core_message_id, fetched, original, message_id):
+def ordinary_smtp(profile, user, password, account, inbox):
+    def message_ids():
+        response = call(user, password, "Email/query", {"accountId": account, "limit": 3,
+                                                       "filter": {"inMailbox": inbox}})
+        ids = response["ids"]
+        assert response["accountId"] == account and len(ids) == len(set(ids))
+        return set(ids)
+
+    before = message_ids()
+    assert len(before) == 1
+
+    def delivered():
+        current = message_ids()
+        return current if current != before else None
+
+    with sender_ui(profile) as (driver, screen):
+        driver.command("Marionette:SetContext", value="chrome")
+        send_in_composer(driver, screen, ADDON, SMTP_PORT, user)
+    after = wait_for(delivered, 25)
+    assert len(after) == 2 and before < after
+    (email_id,) = after - before
+    raw = inbox_mime(user, password, account, email_id)
+    parsed = BytesParser(policy=policy.default).parsebytes(raw)
+    assert parsed["From"].addresses[0].addr_spec == "sender@example.test"
+    assert parsed["To"].addresses[0].addr_spec == user
+    assert parsed["Subject"] == SMTP_SUBJECT and parsed["Message-ID"]
+    assert parsed.get_body().get_content().strip() == SMTP_BODY
+    return {"received_with_installed_paired_addon": True, "message_bytes": len(raw), "message_sha256": digest(raw)}
+
+
+def receive_in_inbox(work, recipient_profile, invitation, core_message_id, fetched, original, message_id,
+                     sender_profile):
     """Open the one UI-selected message in the other owner’s fresh Thunderbird profile."""
     home = work / "recipient-ui"
     home.mkdir(mode=0o700)
@@ -302,7 +358,9 @@ def receive_in_inbox(work, recipient_profile, invitation, core_message_id, fetch
         assert receipt["message_id"] == core_message_id and len(record["confirmation"]["acknowledgement_receipts"]) == 2
         assert receipt["message_sha256"] == digest(original) and receipt["acknowledged_providers"] == 2
         assert fetched("after-import")["messages_fetched"] == 0
-        return open_in_thunderbird(home, ca, user, password, message_id)
+        displayed = open_in_thunderbird(home, ca, user, password, message_id)
+        ordinary = ordinary_smtp(sender_profile, user, password, account, inbox) if sender_profile else None
+        return displayed, ordinary
 
 
 def trial(work, compose):
@@ -342,46 +400,21 @@ def trial(work, compose):
                 work / name,
             )
 
-        with launched(["/opt/Xvfb", ":143", "-screen", "0", "1280x960x24", "-nolisten", "tcp"]):
-            wait_for(lambda: Path("/tmp/.X11-unix/X143").exists())
-            with launched(
-                [
-                    "dbus-run-session",
-                    "--",
-                    "/opt/thunderbird/thunderbird",
-                    "--no-remote",
-                    "--profile",
-                    str(profile),
-                    "--marionette",
-                    "--remote-allow-system-access",
-                ]
-            ) as client:
-                wait_for(lambda: port_open(2828), 30)
-                with (
-                    socket.create_connection(("127.0.0.1", 2828), timeout=15) as sock,
-                    sock.makefile("rwb") as stream,
-                ):
-                    driver = Marionette(stream)
-                    caps = driver.command(
-                        "WebDriver:NewSession",
-                        capabilities={"alwaysMatch": {"unhandledPromptBehavior": "ignore"}},
-                    )["capabilities"]
-                    assert caps["browserVersion"] == "157.0" and caps["moz:buildID"] == "20260928193122"
-                    screen = Display()
-                    try:
-                        directory, original, message_id = click_draft(driver, screen, source, compose)
-                        assert fetch("before-click")["messages_fetched"] == 0
-                        screen.click(*driver.page(CENTER, "#send"))
-                        wait_for_custody(driver, home, work)
-                    finally:
-                        screen.x.XCloseDisplay(screen.display)
-                    driver.command("Marionette:Quit", flags=["eAttemptQuit"])
-                assert client.wait(timeout=30) == 0
+        with sender_ui(profile) as (driver, screen):
+            directory, original, message_id = click_draft(driver, screen, source, compose)
+            assert fetch("before-click")["messages_fetched"] == 0
+            screen.click(*driver.page(CENTER, "#send"))
+            wait_for_custody(driver, home, work)
         report = fetch("peer")
         assert report["listed_providers"] == 2 and report["messages_fetched"] == 1
         (handoff,) = [d for d in (work / "peer").iterdir() if d.is_dir()]
-        inbox = receive_in_inbox(work, recipient_profile, providers[1]["receiveInvitation"], handoff.name,
-                                 fetch, original, message_id)
+        inbox, ordinary = receive_in_inbox(work, recipient_profile, providers[1]["receiveInvitation"], handoff.name,
+                                           fetch, original, message_id, profile if compose else None)
+        if ordinary is not None:
+            assert fetch("after-ordinary-smtp")["messages_fetched"] == 0
+            with contextlib.closing(sqlite3.connect((work / "sender/signal-mail.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+                assert db.execute("SELECT COUNT(*) FROM outgoing").fetchone() == (1,)
+            ordinary["no_peer_delivery"] = True
         output = work / "opened.eml"
         opened = command(
             [
@@ -416,6 +449,7 @@ def trial(work, compose):
         "no_message_before_click": True,
         "offline_provider_count": 2,
         "receiver_inbox": inbox,
+        "ordinary_smtp": ordinary,
         "receiver_picked_up_paired_invitation": True,
         "verified_import_acknowledgements": 2,
         "fetched_messages": 1,

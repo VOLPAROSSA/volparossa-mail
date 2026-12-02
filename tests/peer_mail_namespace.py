@@ -72,13 +72,18 @@ globalThis.fetch = async (url, options) => {
                     "--", "/usr/bin/python3", "-B", "/mail/tests/" + guest))
         if args.compose:
             cmd.append("--compose")
-        result = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, timeout=300,
+        result = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, timeout=360 if args.compose else 300,
                                 preexec_fn=lambda: os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2]))
         receipt = json.loads(result.stdout)
         if draft:
             assert receipt["native_toolbar_and_send_clicked"] and receipt["fetched_messages"] == 1
             assert receipt["edited_and_saved_in_composer"] is args.compose
             assert receipt["filelink_refused_before_custody"] is args.compose
+            ordinary = receipt["ordinary_smtp"]
+            if args.compose:
+                assert ordinary["received_with_installed_paired_addon"] is True and ordinary["no_peer_delivery"] is True
+            else:
+                assert ordinary is None
             return receipt
         assert receipt["provider_acks"] == 2 and receipt["same_email_after_restart"] is True
         assert receipt["native_inbox"]["inbox_message_id"] == "peer-test@example.test"

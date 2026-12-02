@@ -61,7 +61,7 @@ def receive(owner, password, account, imported):
         time.sleep(0.2)
 
 
-def inbox_message(owner, password, account, email_id):
+def inbox_mime(owner, password, account, email_id):
     result = server.call(owner, password, "Email/get", {"accountId": account, "ids": [email_id],
         "properties": ["id", "blobId", "mailboxIds", "size"]})
     require(result.get("accountId") == account and result.get("notFound") == [] and len(result["list"]) == 1,
@@ -77,8 +77,14 @@ def inbox_message(owner, password, account, email_id):
     require(boxes.get("accountId") == account and boxes.get("notFound") == []
             and boxes["list"] == [{"id": box_id, "role": "inbox"}], "inbox-binding")
     raw = server.http(owner, password, f"/jmap/download/{account}/{blob}/fixture.eml", raw=True)
+    require(len(raw) == message["size"], "received-size")
+    return raw
+
+
+def inbox_message(owner, password, account, email_id):
+    raw = inbox_mime(owner, password, account, email_id)
     # The receiver prepends its own trace headers. Preserve every original MIME byte.
-    require(len(raw) == message["size"] and raw.endswith(MESSAGE), "received-mime")
+    require(raw.endswith(MESSAGE), "received-mime")
     return len(raw), hashlib.sha256(raw).digest()
 
 
