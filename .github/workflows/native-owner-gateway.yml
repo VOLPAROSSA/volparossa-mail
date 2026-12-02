@@ -71,7 +71,7 @@ jobs:
                 python3 -B /src/tests/owner_gateway_postfix.py
             ' > build/postfix-gateway.json
           jq -e --arg sha "$(jq -er .sha256 build/compiled.json)" --arg revision "$(git rev-parse HEAD)" '
-            select(all([.passed, .isolated_gateway, .packaged_owner_initialized, .tls_hostname_verified,
+            select(all([.passed, .isolated_gateway, .owner_startup_probe_passed, .packaged_owner_initialized, .tls_hostname_verified,
                 .unknown_certificate_rejected, .wrong_hostname_rejected, .private_mailbox_ports_refused,
                 .online_mime_verified, .offline_mail_queued, .same_queue_id_verified, .same_mailbox_reopened,
                 .recovered_mime_verified, .queue_drained, .services_stopped][]; . == true)

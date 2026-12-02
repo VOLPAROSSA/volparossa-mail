@@ -9,6 +9,6 @@ RUN printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d \
     && printf '%s\n' 'postfix postfix/main_mailer_type select No configuration' | debconf-set-selections \
     && apt-get -o Acquire::Retries=3 update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        iproute2 openssl postfix python3 util-linux zlib1g \
+        ca-certificates iproute2 openssl postfix python3 util-linux zlib1g \
     && useradd --system --user-group --no-create-home --shell /usr/sbin/nologin volparossa-mail \
     && rm -rf /var/lib/apt/lists/*

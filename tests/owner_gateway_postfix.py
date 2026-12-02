@@ -104,6 +104,7 @@ def prepare_owner(password: str) -> None:
         (LIB / name).chmod(0o644)
     shutil.copyfile("/inputs/stalwart", LIB / "stalwart")
     (LIB / "stalwart").chmod(0o755)
+    check_stalwart_startup(owner)
     STATE.mkdir(mode=0o700)
     os.chown(STATE, owner.pw_uid, owner.pw_gid)
     result = subprocess.run([sys.executable, "-B", LIB / "initialize-owner.py", OWNER],
@@ -114,6 +115,19 @@ def prepare_owner(password: str) -> None:
         raise TrialFailure(code, owner_exit_status=owner_exit_status)
     check(result.stdout == b"Owner mailbox ready for the VOLPAROSSA Mail service.\n",
           "owner_setup_success_response_invalid")
+
+
+def check_stalwart_startup(owner: pwd.struct_passwd) -> None:
+    probe = subprocess.run([LIB / "stalwart", "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=15,
+        user=owner.pw_uid, group=owner.pw_gid, extra_groups=[])
+    if probe.returncode == 0:
+        return
+    code = "owner_startup_probe_failed"
+    if (probe.returncode == 101 and b"Failed to load the platform certificate verifier" in probe.stderr
+            and b"No CA certificates were loaded from the system" in probe.stderr):
+        code = "owner_startup_system_trust_empty"
+    raise TrialFailure(code, owner_exit_status=probe.returncode)
 
 
 def owner_setup_error(stderr: bytes) -> tuple[str, int | None]:
@@ -330,7 +344,7 @@ def run() -> dict[str, bool | str | int]:
             check(inbox(password, reopened, (first, second)) == delivered_ids, "duplicate_delivery_after_flush")
     with (LIB / "stalwart").open("rb") as binary:
         server_sha = hashlib.file_digest(binary, "sha256").hexdigest()
-    return {"passed": True, "isolated_gateway": True, "packaged_owner_initialized": True,
+    return {"passed": True, "isolated_gateway": True, "owner_startup_probe_passed": True, "packaged_owner_initialized": True,
             "tls_hostname_verified": True, "unknown_certificate_rejected": True, "wrong_hostname_rejected": True,
             "unknown_recipient_status": rejected[0], "external_recipient_status": rejected[1],
             "private_mailbox_ports_refused": True, "online_mime_verified": True, "offline_mail_queued": True,

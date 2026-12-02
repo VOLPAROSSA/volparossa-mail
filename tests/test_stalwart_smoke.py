@@ -124,6 +124,23 @@ class StalwartSmokeTests(unittest.TestCase):
                 with setup(Path("/fixture"), "volparossa.test", "owner", "synthetic-password"):
                     pass
 
+    def test_gateway_startup_probe_classifies_empty_system_trust_without_exporting_stderr(self):
+        owner = SimpleNamespace(pw_uid=42, pw_gid=43)
+        result = SimpleNamespace(returncode=101, stderr=(
+            b"Failed to load the platform certificate verifier: No CA certificates were loaded from the system"))
+        with patch.object(gateway.subprocess, "run", return_value=result) as run:
+            with self.assertRaisesRegex(gateway.TrialFailure, "^owner_startup_system_trust_empty$") as failure:
+                gateway.check_stalwart_startup(owner)
+            self.assertEqual(failure.exception.owner_exit_status, 101)
+            self.assertEqual(run.call_args.args[0], [gateway.LIB / "stalwart", "--version"])
+            self.assertEqual((run.call_args.kwargs["user"], run.call_args.kwargs["group"]), (42, 43))
+            self.assertEqual(run.call_args.kwargs["env"], {"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+            result.stderr = b"PRIVATE detail"
+            with self.assertRaisesRegex(gateway.TrialFailure, "^owner_startup_probe_failed$"):
+                gateway.check_stalwart_startup(owner)
+            result.returncode = 0
+            gateway.check_stalwart_startup(owner)
+
     def test_owner_setup_kills_timed_out_server_and_preserves_primary_error(self):
         setup = runpy.run_path(str(ROOT / "packaging/systemd/initialize-owner.py"))["server"]
         globals_ = setup.__wrapped__.__globals__
