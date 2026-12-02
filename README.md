@@ -232,8 +232,8 @@ python3 -B tests/test_integration.py
 python3 -B scripts/prepare_stalwart.py --fetch --output build/stalwart-0.16.24
 python3 -B scripts/prepare_stalwart.py --validate build/stalwart-0.16.24
 
-# Offline connector contracts; use an existing Node executable.
-node --test extensions/volparossa-mail-host/tests/jmap_contract.mjs
+# Offline connector protocol and UI contracts; use an existing Node executable.
+node --test extensions/volparossa-mail-host/tests/*_contract.mjs
 ```
 
 The upstream source revision, input hashes and unchanged MPL notice are checked before
