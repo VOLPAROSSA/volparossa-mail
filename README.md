@@ -102,9 +102,10 @@ send private correspondence to compute peers, train on mailbox contents or fall 
 a cloud service. The present public compute endpoint does not provide confidential peer
 inference.
 
-The [native package test](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/46939219557)
-installed the extracted Linux bundle and exercised consent, answer display and
-cancellation with a synthetic broker. In the
+The [native package test](docs/evidence/README.md#ai-installation-beside-paired-mail)
+installed the extracted Linux bundle beside the published paired Mail alpha.
+It verified consent, answer display and cancellation with a synthetic broker.
+After AI removal, the same profile still opened the paired draft review. In the
 [live peer trial](https://github.com/VOLPAROSSA/volparossa/actions/runs/46933622165),
 Thunderbird displayed an answer from two real peers and cancelled a separate live
 task. The topology reported a route-continuity failure after the panel finished.
