@@ -1,0 +1,294 @@
+# SPDX-License-Identifier: GPL-3.0-only
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import shutil
+import signal
+import smtplib
+import socket
+import ssl
+import subprocess
+import sys
+import time
+from typing import Final
+import urllib.error
+
+SOURCE: Final = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SOURCE / "scripts"))
+import smoke_stalwart as server
+import stalwart_owner_smtp as mailbox
+
+STATE: Final = Path("/var/lib/volparossa-mail")
+LIB: Final = Path("/usr/local/libexec/volparossa-mail")
+OWNER: Final = "owner@volparossa.test"
+MX: Final = "mx.volparossa.test"
+GATEWAY: Final = "192.0.2.10"
+SENDER: Final = "192.0.2.20"
+TLS: Final = Path("/etc/postfix/tls")
+
+
+class TrialFailure(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class QueuedMail:
+    queue_name: str
+    queue_id: str
+    sender: str
+    recipients: tuple[str, ...]
+
+
+def check(condition: bool, code: str) -> None:
+    if not condition:
+        raise TrialFailure(code)
+
+
+def command(args: list[str | Path]) -> bytes:
+    result = subprocess.run(args, capture_output=True, timeout=100, check=False)
+    check(result.returncode == 0, Path(args[0]).name + "_command_failed")
+    check(len(result.stdout) <= 1_048_576, "fixture_output_limit")
+    return result.stdout
+
+
+def preflight() -> None:
+    check(os.environ.get("VOLPAROSSA_GATEWAY_TRIAL") == "1" and Path("/.dockerenv").is_file()
+          and os.geteuid() == 0 and socket.if_nameindex() == [(1, "lo")], "disposable_container_required")
+    release = Path("/etc/os-release").read_text()
+    check('ID=debian\n' in release and 'VERSION_ID="13"' in release, "debian_13_required")
+    check(not Path("/proc/net/route").read_text().splitlines()[1:], "external_route_present")
+    addresses = json.loads(command(["ip", "-j", "address", "show", "dev", "lo"]))
+    check({GATEWAY, SENDER} <= {item["local"] for link in addresses for item in link["addr_info"]},
+          "fixture_addresses_required")
+    check(socket.gethostbyname(MX) == GATEWAY, "fixture_hostname_required")
+    check(not STATE.exists() and not LIB.exists(), "fresh_owner_paths_required")
+    check(subprocess.run(["postfix", "status"], capture_output=True, timeout=5).returncode != 0,
+          "existing_postfix_refused")
+
+
+def prepare_owner(password: str) -> None:
+    owner = pwd.getpwnam("volparossa-mail")
+    check(owner.pw_uid != 0, "unprivileged_owner_required")
+    command(["install", "-d", "-m", "0755", LIB.parent, LIB])
+    for name in ("store.json", "initialize-owner.py"):
+        shutil.copyfile(SOURCE / "packaging/systemd" / name, LIB / name)
+        (LIB / name).chmod(0o644)
+    shutil.copyfile("/inputs/stalwart", LIB / "stalwart")
+    (LIB / "stalwart").chmod(0o755)
+    STATE.mkdir(mode=0o700)
+    os.chown(STATE, owner.pw_uid, owner.pw_gid)
+    result = subprocess.run([sys.executable, "-B", LIB / "initialize-owner.py", OWNER],
+        input=(password + "\n").encode(), capture_output=True, timeout=180, cwd=STATE,
+        user=owner.pw_uid, group=owner.pw_gid, extra_groups=[])
+    check(result.returncode == 0 and result.stdout == b"Owner mailbox ready for the VOLPAROSSA Mail service.\n",
+          "packaged_owner_setup_failed")
+
+
+@contextmanager
+def stalwart(password: str) -> Iterator[str]:
+    owner = pwd.getpwnam("volparossa-mail")
+    env = {"PATH": "/usr/bin:/bin", "STALWART_HOSTNAME": MX,
+           "STALWART_PUBLIC_URL": "http://127.0.0.1:8080"}
+    with subprocess.Popen([LIB / "stalwart", "--config", LIB / "store.json"], cwd=STATE, env=env,
+            user=owner.pw_uid, group=owner.pw_gid, extra_groups=[], start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+        try:
+            deadline = time.monotonic() + 80
+            while True:
+                check(process.poll() is None, "owner_server_exited")
+                try:
+                    session = server.http(OWNER, password, "/jmap/session")
+                    break
+                except (ConnectionError, urllib.error.URLError, TimeoutError):
+                    check(time.monotonic() < deadline, "owner_readiness_timeout")
+                    time.sleep(0.1)
+            account = session["primaryAccounts"][server.MAIL]
+            server.verify_owner(OWNER, password, account)
+            yield account
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGINT)
+            try:
+                process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=5)
+                raise TrialFailure("owner_shutdown_timeout") from None
+            check(process.returncode == 0, "owner_shutdown_failed")
+            check(server.group_join(process), "owner_process_group_remains")
+
+
+def configure_gateway() -> str:
+    TLS.mkdir(mode=0o755)
+    TLS.chmod(0o755)
+    command(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+             "-subj", "/CN=VOLPAROSSA gateway trial CA", "-addext", "basicConstraints=critical,CA:TRUE",
+             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+             "-keyout", TLS / "ca-key.pem", "-out", TLS / "ca.pem"])
+    command(["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={MX}",
+             "-keyout", TLS / "mx-key.pem", "-out", TLS / "mx.csr"])
+    extension = TLS / "extensions.cnf"
+    extension.write_text(f"subjectAltName=DNS:{MX}\nbasicConstraints=critical,CA:FALSE\n"
+                         "keyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n")
+    command(["openssl", "x509", "-req", "-days", "1", "-in", TLS / "mx.csr", "-CA", TLS / "ca.pem",
+             "-CAkey", TLS / "ca-key.pem", "-CAcreateserial", "-extfile", extension, "-out", TLS / "mx-chain.pem"])
+    for name in ("ca-key.pem", "mx-key.pem"):
+        (TLS / name).chmod(0o600)
+    for name in ("ca.pem", "mx-chain.pem"):
+        (TLS / name).chmod(0o644)
+    fragment, = re.findall(r"```ini\n(.*?)\n```", (SOURCE / "docs/external-smtp.md").read_text(), re.DOTALL)
+    configured = fragment.replace("example.org", "volparossa.test")
+    Path("/etc/postfix/main.cf").write_text(configured + "\nsmtpd_peername_lookup = no\nsmtp_connect_timeout = 5s\n")
+    Path("/etc/postfix/main.cf").chmod(0o644)
+    Path("/etc/postfix/volparossa_recipients").write_text(OWNER + " OK\n")
+    command(["postmap", "hash:/etc/postfix/volparossa_recipients"])
+    for name in ("volparossa_recipients", "volparossa_recipients.db"):
+        Path("/etc/postfix", name).chmod(0o644)
+    command(["postfix", "check"])
+    return hashlib.sha256(fragment.encode()).hexdigest()
+
+
+@contextmanager
+def gateway() -> Iterator[ssl.SSLContext]:
+    context = ssl.create_default_context(cafile=TLS / "ca.pem")
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    command(["postfix", "start"])
+    try:
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                with socket.create_connection((GATEWAY, 25), timeout=1, source_address=(SENDER, 0)):
+                    break
+            except ConnectionRefusedError:
+                check(time.monotonic() < deadline, "gateway_readiness_timeout")
+                time.sleep(0.1)
+        yield context
+    finally:
+        command(["postfix", "stop"])
+        check(subprocess.run(["postfix", "status"], capture_output=True, timeout=5).returncode != 0,
+              "gateway_shutdown_failed")
+
+
+def submit(message: bytes, context: ssl.SSLContext) -> tuple[str, tuple[int, int]]:
+    with smtplib.SMTP(MX, 25, local_hostname="visitor.example.test", source_address=(SENDER, 0), timeout=90) as client:
+        check(client.ehlo()[0] == 250 and client.has_extn("starttls"), "starttls_unavailable")
+        check(client.starttls(context=context)[0] == 220 and client.ehlo()[0] == 250, "starttls_failed")
+        check(client.mail("visitor@example.test")[0] == 250, "sender_refused")
+        rejected = (client.rcpt("absent@volparossa.test")[0], client.rcpt("other@external.test")[0])
+        check(all(500 <= code < 600 for code in rejected), "gateway_recipient_boundary_failed")
+        check(client.rcpt(OWNER)[0] == 250, "owner_recipient_refused")
+        code, reply = client.data(message)
+        matched = re.search(rb"queued as ([A-Za-z0-9]+)(?:\s|$)", reply)
+        check(code == 250 and matched is not None, "gateway_data_unconfirmed")
+        return matched[1].decode("ascii"), rejected
+
+
+def inbox(password: str, account: str, messages: tuple[bytes, ...]) -> tuple[str, ...]:
+    deadline = time.monotonic() + 80
+    while True:
+        ids = server.call(OWNER, password, "Email/query", {"accountId": account, "limit": 3})["ids"]
+        check(len(ids) <= len(messages), "duplicate_mail_received")
+        if len(ids) == len(messages):
+            raw = [mailbox.inbox_mime(OWNER, password, account, mail_id) for mail_id in ids]
+            check(all(sum(item.endswith(message) for item in raw) == 1 for message in messages), "gateway_mime_changed")
+            return tuple(sorted(ids))
+        check(time.monotonic() < deadline, "gateway_delivery_timeout")
+        time.sleep(0.1)
+
+
+def queue() -> list[QueuedMail]:
+    rows = [json.loads(line) for line in command(["postqueue", "-j"]).splitlines()]
+    return [QueuedMail(row["queue_name"], row["queue_id"], row["sender"],
+                       tuple(item["address"] for item in row["recipients"])) for row in rows]
+
+
+def wait_queue_drained() -> None:
+    deadline = time.monotonic() + 30
+    while queue():
+        check(time.monotonic() < deadline, "delivered_queue_not_drained")
+        time.sleep(0.1)
+
+
+def run() -> dict[str, bool | str | int]:
+    preflight()
+    os.umask(0o077)
+    password = secrets.token_urlsafe(32)
+    prepare_owner(password)
+    fragment_sha = configure_gateway()
+    postfix_version = command(["postconf", "-h", "mail_version"]).decode("ascii").strip()
+    check(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", postfix_version) is not None, "invalid_postfix_version")
+    first = mailbox.MESSAGE.replace(b"after-quit@example.test", b"gateway-online@example.test")
+    second = mailbox.MESSAGE.replace(b"after-quit@example.test", b"gateway-queued@example.test")
+    with gateway() as context:
+        with stalwart(password) as account:
+            for port in (2525, 8080, 2993):
+                try:
+                    with socket.create_connection((GATEWAY, port), timeout=2, source_address=(SENDER, 0)):
+                        raise TrialFailure("private_mailbox_exposed")
+                except ConnectionRefusedError:
+                    pass
+            for host, trusted in ((MX, ssl.create_default_context()), (GATEWAY, context)):
+                try:
+                    with smtplib.SMTP(host, 25, source_address=(SENDER, 0), timeout=10) as client:
+                        client.starttls(context=trusted)
+                except ssl.SSLCertVerificationError:
+                    pass
+                else:
+                    raise TrialFailure("invalid_gateway_certificate_accepted")
+            _, rejected = submit(first, context)
+            initial_ids = inbox(password, account, (first,))
+            wait_queue_drained()
+        try:
+            with socket.create_connection(("127.0.0.1", mailbox.SMTP_PORT), timeout=2):
+                raise TrialFailure("owner_smtp_still_listening")
+        except ConnectionRefusedError:
+            pass
+        database = (STATE / "store.sqlite").stat()
+        queued_id, _ = submit(second, context)
+        deadline = time.monotonic() + 30
+        while True:
+            pending = queue()
+            check(all(item.queue_id == queued_id for item in pending), "queued_message_identity_changed")
+            deferred = [item for item in pending if item.queue_name == "deferred"]
+            if deferred:
+                check(all(item.sender == "visitor@example.test" and item.recipients == (OWNER,)
+                          for item in deferred), "queued_envelope_changed")
+                break
+            check(time.monotonic() < deadline, "queue_deferral_timeout")
+            time.sleep(0.1)
+        with stalwart(password) as reopened:
+            check(reopened == account and (STATE / "store.sqlite").stat().st_ino == database.st_ino,
+                  "owner_store_replaced")
+            command(["postqueue", "-i", queued_id])
+            delivered_ids = inbox(password, reopened, (first, second))
+            check(set(initial_ids) < set(delivered_ids), "original_delivery_lost")
+            wait_queue_drained()
+            check(inbox(password, reopened, (first, second)) == delivered_ids, "duplicate_delivery_after_flush")
+    with (LIB / "stalwart").open("rb") as binary:
+        server_sha = hashlib.file_digest(binary, "sha256").hexdigest()
+    return {"passed": True, "isolated_gateway": True, "packaged_owner_initialized": True,
+            "tls_hostname_verified": True, "unknown_certificate_rejected": True, "wrong_hostname_rejected": True,
+            "unknown_recipient_status": rejected[0], "external_recipient_status": rejected[1],
+            "private_mailbox_ports_refused": True, "online_mime_verified": True, "offline_mail_queued": True,
+            "same_queue_id_verified": True, "same_mailbox_reopened": True, "recovered_mime_verified": True,
+            "inbox_messages": len(delivered_ids), "queue_drained": True, "services_stopped": True,
+            "documented_config_sha256": fragment_sha, "postfix_version": postfix_version, "server_sha256": server_sha}
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(run()))
+    except TrialFailure as error:
+        print(json.dumps({"passed": False, "error": str(error)}))
+        sys.exit(1)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, smtplib.SMTPException) as error:
+        print(json.dumps({"passed": False, "error": type(error).__name__}))
+        sys.exit(1)
