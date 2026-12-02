@@ -7,6 +7,9 @@ import re
 
 from thunderbird_import_ui import wait_for
 
+SMTP_SUBJECT = "Ordinary Thunderbird delivery"
+SMTP_BODY = "Ordinary mail from the existing Thunderbird account."
+
 COMPOSE = """
 const {MailServices} = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
 let local;
@@ -50,6 +53,48 @@ FOLDER = """
 const {MailServices} = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
 const folder = MailServices.accounts.localFoldersServer.rootFolder.getChildNamed("Drafts");
 """
+
+ORDINARY_COMPOSE = """
+const {MailServices} = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
+const {AddonManager} = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+return AddonManager.getAddonByID(arguments[0]).then(addon => {
+  if (!addon?.isActive) throw Error("paired mail add-on is inactive");
+  const identity = MailServices.accounts.allIdentities.find(item => item.email === "sender@example.test");
+  if (!identity) throw Error("original sender identity missing");
+  const smtp = MailServices.outgoingServer.createServer("smtp");
+  const address = smtp.QueryInterface(Ci.nsISmtpServer);
+  address.hostname = "127.0.0.1";
+  address.port = arguments[1];
+  smtp.authMethod = Ci.nsMsgAuthMethod.none;
+  smtp.socketType = Ci.nsMsgSocketType.plain;
+  identity.smtpServerKey = smtp.key;
+  identity.doFcc = false;
+  const fields = Cc["@mozilla.org/messengercompose/composefields;1"].createInstance(Ci.nsIMsgCompFields);
+  fields.to = arguments[2];
+  fields.subject = arguments[3];
+  fields.body = arguments[4];
+  const params = Cc["@mozilla.org/messengercompose/composeparams;1"].createInstance(Ci.nsIMsgComposeParams);
+  params.type = Ci.nsIMsgCompType.New;
+  params.format = Ci.nsIMsgCompFormat.PlainText;
+  params.identity = identity;
+  params.composeFields = fields;
+  MailServices.compose.OpenComposeWindowWithParams(null, params);
+});
+"""
+
+
+def send_in_composer(driver, screen, addon, port, recipient):
+    driver.chrome(ORDINARY_COMPOSE, addon, port, recipient, SMTP_SUBJECT, SMTP_BODY)
+    coords = wait_for(lambda: driver.chrome("""
+        const w=Services.wm.getMostRecentWindow("msgcompose");
+        const button=w?.document.getElementById("button-send");
+        if (!button || button.disabled || w.document.getElementById("msgSubject")?.value!==arguments[0]) return null;
+        const r=button.getBoundingClientRect();
+        return r.width && [(w.mozInnerScreenX+r.x+r.width/2)*w.devicePixelRatio,
+                           (w.mozInnerScreenY+r.y+r.height/2)*w.devicePixelRatio];
+    """, SMTP_SUBJECT), 20)
+    screen.click(*coords)
+    wait_for(lambda: driver.chrome('return !Services.wm.getMostRecentWindow("msgcompose")'), 30)
 
 
 def save_in_composer(driver, screen, attachment):

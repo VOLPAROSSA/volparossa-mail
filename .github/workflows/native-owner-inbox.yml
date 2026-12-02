@@ -144,7 +144,7 @@ jobs:
             and .automatic_pickup.automatic_imports == 1 and .automatic_pickup.stopped_cleanly
           ' build/owner-inbox/peer-mail.json
 
-      - name: Send a native Thunderbird draft to its paired owner
+      - name: Exercise paired delivery and ordinary SMTP in native Thunderbird
         run: |
           cp build/paired-mail-linux/volparossa-peer-draft.xpi build/owner-inbox/
           for trial in draft compose; do
@@ -155,7 +155,12 @@ jobs:
               --thunderbird-archive build/thunderbird.tar.xz --xvfb /usr/bin/Xvfb > "$receipt"
             jq -e '.owner_registered_both_contacts and .receiver_picked_up_paired_invitation and .native_toolbar_and_send_clicked and .original_correspondence_bytes and .verified_import_acknowledgements == 2 and .receiver_inbox.message_body_displayed' "$receipt"
           done
-          jq -e '.edited_and_saved_in_composer and .filelink_refused_before_custody and .oversize_encrypted_message_refused_before_custody' build/owner-inbox/peer-compose.json
+          jq -e '
+            .edited_and_saved_in_composer and .filelink_refused_before_custody
+            and .oversize_encrypted_message_refused_before_custody
+            and .ordinary_smtp.received_with_installed_paired_addon
+            and .ordinary_smtp.no_peer_delivery and .ordinary_smtp.message_bytes > 0
+          ' build/owner-inbox/peer-compose.json
       - name: Export the proven Linux mailbox runtime for the routed Core trial
         run: python3 -I -B scripts/export_mail_custody.py --modules build/paired-mail-linux/integration/signal-mail/node_modules
 
