@@ -1,0 +1,39 @@
+{
+  "answer_sha256": "f9f341fd31db97cffc3de4ecc34b5eee3c96b75b3e1aea391157cb7528c7ae17",
+  "broker": "synthetic-public-wire-fixture",
+  "cancel_task_id": "e8e0415947b04b9fb9d215666f4226d1",
+  "cleanup_confirmed": true,
+  "context_sha256": "3a11a4c4eb9c8e564aff59ce80bb15b6197eaeac289061262e3d0e78a9227896",
+  "contributing_peers": 2,
+  "first_result": {
+    "execution_complete": true,
+    "joining": "hierarchical_peer_synthesis",
+    "package_count": 1,
+    "provider_keys": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ],
+    "selected_provider_keys": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ],
+    "source_manifest_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "synthesis_levels": 1,
+    "total_parts": 3
+  },
+  "first_task_id": "60d3572f522345ea998637e90518c232",
+  "installed_from_bundle": true,
+  "native_answer": true,
+  "native_cancel": true,
+  "no_unapproved_connection": true,
+  "paired_addon_coexists": true,
+  "paired_native_registration_preserved": true,
+  "passed": true,
+  "profile_removed": true,
+  "question_sha256": "1c6df4679b6d5672ad0b01c404ca4faddc78e59df84d66581a9c283f99d89aa8",
+  "real_peer_execution": false,
+  "synthesis_levels": 1,
+  "xpi_sha256": "18a8c2b197485bebf67c71438170fbca5d2352612392b2e29b3aad4c627a36c0",
+  "archive_sha256": "f3f3c74bc895ea4b00b6c7040bb7bcdf60003b0909fa1938a8f8ad4351de1db4",
+  "paired_package_sha256": "2a3a515d6ca88307184b32bd6db98fb17328ed1c1cb8b3df611f7f8bddf29d89"
+}

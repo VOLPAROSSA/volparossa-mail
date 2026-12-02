@@ -28,6 +28,19 @@ binds the configuration and tested binary to the original
 [build receipt](postfix-gateway-46960410903/compiled.json). A public deployment
 needs its own listener, DNS and delivery checks.
 
+## AI installation beside paired Mail
+
+Native Thunderbird 157.0 installed the published paired Mail alpha first and
+the extracted public AI bundle second in the same disposable profile. The AI
+panel required consent, displayed an answer and cancelled a second task through
+a synthetic broker. After uninstalling AI, Thunderbird opened the paired draft
+review again. The paired native host registration and Node runtime link retained
+their original values. [Exact run and source](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/46964263506)
+
+The original [installation receipt](public-ai-46964263506/receipt.json) binds
+both tested archives. The protected Core route for real-peer AI is tracked in
+[Core PR #494](https://github.com/VOLPAROSSA/volparossa/pull/494).
+
 ## Delivery between independent Core clients
 
 A sender and recipient on separate Core client processes, sockets and network namespaces
