@@ -36,10 +36,8 @@ TLS: Final = Path("/etc/postfix/tls")
 OWNER_SETUP_ERRORS: Final = {
     b"run under the service account in a private loopback namespace": "owner_setup_namespace",
     b"a private state directory owned by the service account is required": "owner_setup_state_directory",
-    b"Stalwart stopped during initialization": "owner_setup_server_exited",
     b"Stalwart setup listener did not become ready": "owner_setup_listener_timeout",
     b"Stalwart did not finish writing the mailbox": "owner_setup_server_shutdown_timeout",
-    b"Stalwart did not shut down cleanly": "owner_setup_server_shutdown_failed",
     b"Stalwart did not accept the setup request": "owner_setup_request_rejected",
     b"Stalwart did not create x:Domain": "owner_setup_domain_rejected",
     b"Stalwart did not create x:Account": "owner_setup_account_rejected",
@@ -57,7 +55,9 @@ OWNER_SETUP_ERRORS: Final = {
 
 
 class TrialFailure(RuntimeError):
-    pass
+    def __init__(self, code: str, *, owner_exit_status: int | None = None) -> None:
+        super().__init__(code)
+        self.owner_exit_status = owner_exit_status
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,16 +110,25 @@ def prepare_owner(password: str) -> None:
         input=(password + "\n").encode(), capture_output=True, timeout=180, cwd=STATE,
         user=owner.pw_uid, group=owner.pw_gid, extra_groups=[])
     if result.returncode != 0:
-        raise TrialFailure(owner_setup_error(result.stderr))
+        code, owner_exit_status = owner_setup_error(result.stderr)
+        raise TrialFailure(code, owner_exit_status=owner_exit_status)
     check(result.stdout == b"Owner mailbox ready for the VOLPAROSSA Mail service.\n",
           "owner_setup_success_response_invalid")
 
 
-def owner_setup_error(stderr: bytes) -> str:
+def owner_setup_error(stderr: bytes) -> tuple[str, int | None]:
     if stderr.startswith(b"Mailbox initialization failed (") and stderr.endswith(b")\n"):
         detail = stderr.removeprefix(b"Mailbox initialization failed (").removesuffix(b")\n")
-        return OWNER_SETUP_ERRORS.get(detail, "owner_setup_unclassified")
-    return "owner_setup_unclassified"
+        process_error = re.fullmatch(
+            rb"Stalwart (stopped during initialization|did not shut down cleanly) \(exit status (-?[0-9]{1,3})\)",
+            detail,
+        )
+        if process_error and -64 <= int(process_error[2]) <= 255:
+            code = ("owner_setup_server_exited" if process_error[1] == b"stopped during initialization"
+                    else "owner_setup_server_shutdown_failed")
+            return code, int(process_error[2])
+        return OWNER_SETUP_ERRORS.get(detail, "owner_setup_unclassified"), None
+    return "owner_setup_unclassified", None
 
 
 def missing_stalwart_libraries() -> list[str] | None:
@@ -335,7 +344,9 @@ if __name__ == "__main__":
         print(json.dumps(run()))
     except TrialFailure as error:
         code = str(error)
-        failure: dict[str, bool | str | list[str] | None] = {"passed": False, "error": code}
+        failure: dict[str, bool | int | str | list[str] | None] = {"passed": False, "error": code}
+        if error.owner_exit_status is not None:
+            failure["owner_process_exit_status"] = error.owner_exit_status
         if code in ("owner_setup_server_exited", "owner_setup_server_shutdown_failed"):
             failure["missing_stalwart_libraries"] = missing_stalwart_libraries()
         print(json.dumps(failure))
