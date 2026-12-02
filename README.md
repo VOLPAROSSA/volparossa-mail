@@ -14,7 +14,8 @@ recipient and send it into encrypted peer custody. The receiving owner’s
 Stalwart mailbox checks the complete message before acknowledging both providers.
 The owner can pick up messages once, or leave the receiver running to collect
 new mail after reconnection. Thunderbird opens them in its ordinary Inbox.
-[Install the paired-mail add-on](extensions/volparossa-peer-draft/README.md) ·
+[Download the Linux alpha](https://github.com/VOLPAROSSA/volparossa-mail/releases/tag/v0.1.2-alpha.1) ·
+[Install the paired-mail add-on](docs/paired-mail-linux.md) ·
 [Configure the receiver](integration/peer-mail/README.md) ·
 [Read the Thunderbird delivery results](docs/evidence/README.md)
 
@@ -41,7 +42,9 @@ mail reception remain in development. [Core](https://github.com/VOLPAROSSA/volpa
 
 ## Cooperative intelligence
 
-The first source overlay adds **Tools → VOLPAROSSA AI** with a separate core adapter.
+The Linux alpha packages paired delivery and pickup. Cooperative AI is developed
+in a separate Thunderbird source overlay that adds **Tools → VOLPAROSSA AI** with
+a core adapter.
 It accepts explicitly reviewed **public** text only: the user must confirm sharing,
 rights and a supported license before dispatch. It does not harvest mail or attachments,
 send private correspondence to compute peers, train on mailbox contents or fall back to
