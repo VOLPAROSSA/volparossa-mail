@@ -214,7 +214,7 @@ def configure_gateway() -> str:
         (TLS / name).chmod(0o600)
     for name in ("ca.pem", "mx-chain.pem"):
         (TLS / name).chmod(0o644)
-    fragment, = re.findall(r"```ini\n(.*?)\n```", (SOURCE / "docs/external-smtp.md").read_text(), re.DOTALL)
+    fragment = (SOURCE / "packaging/postfix/owner-gateway.cf").read_text(encoding="ascii").removesuffix("\n")
     configured = fragment.replace("example.org", "volparossa.test")
     Path("/etc/postfix/main.cf").write_text(configured + "\nsmtpd_peername_lookup = no\nsmtp_connect_timeout = 5s\n")
     Path("/etc/postfix/main.cf").chmod(0o644)

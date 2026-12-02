@@ -1,0 +1,22 @@
+myhostname = mx.example.org
+mydomain = example.org
+inet_interfaces = 192.0.2.10
+inet_protocols = ipv4
+smtp_bind_address = 0.0.0.0
+mydestination =
+mynetworks = 127.0.0.0/8
+recipient_delimiter =
+authorized_mailq_users = root
+authorized_submit_users =
+
+relay_domains = example.org
+relay_recipient_maps = hash:/etc/postfix/volparossa_recipients
+relay_transport = relay:[127.0.0.1]:2525
+smtpd_relay_before_recipient_restrictions = yes
+smtpd_relay_restrictions = reject_unauth_destination
+smtpd_recipient_restrictions = reject_non_fqdn_recipient, check_recipient_access hash:/etc/postfix/volparossa_recipients, reject
+smtpd_sasl_auth_enable = no
+
+smtpd_tls_security_level = may
+smtpd_tls_cert_file = /etc/postfix/tls/mx-chain.pem
+smtpd_tls_key_file = /etc/postfix/tls/mx-key.pem
