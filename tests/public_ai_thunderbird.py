@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -44,6 +45,31 @@ RESULT = {
 }
 
 
+@dataclass(frozen=True)
+class PublicTrial:
+    question: str
+    context: str
+    license: str
+
+    @classmethod
+    def read(cls, path: Path) -> "PublicTrial":
+        if not path.is_file() or path.is_symlink() or path.stat().st_size > 32_768:
+            raise ValueError("invalid public trial fixture")
+        data = json.loads(path.read_bytes())
+        if not isinstance(data, dict) or set(data) != {"question", "context", "license"}:
+            raise ValueError("invalid public trial fields")
+        for field, size in (("question", 512), ("context", 4096)):
+            value = data[field]
+            if not isinstance(value, str) or not value.strip() or "\0" in value or len(value.encode()) > size:
+                raise ValueError("invalid public trial text")
+        if data["license"] not in ("GPL-3.0-only", "CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0"):
+            raise ValueError("invalid public trial license")
+        return cls(**data)
+
+
+FIXTURE = PublicTrial(QUESTION, TEXT, "CC0-1.0")
+
+
 def broker(listener: socket.socket, *, cancel: bool) -> None:
     with listener.accept()[0] as connection:
         connection.settimeout(12)
@@ -69,7 +95,8 @@ def broker(listener: socket.socket, *, cancel: bool) -> None:
         assert connection.recv(1) == b""
 
 
-def exercise(driver: Marionette, display: Display, xpi: Path, listener: socket.socket) -> None:
+def exercise(driver: Marionette, display: Display, xpi: Path,
+             trial: PublicTrial, listener: socket.socket | None) -> dict:
     capabilities = driver.command("WebDriver:NewSession", capabilities={"alwaysMatch": {}})["capabilities"]
     assert capabilities["browserVersion"] == "157.0" and capabilities["moz:buildID"] == "20260928193122"
     driver.command("Marionette:SetContext", value="chrome")
@@ -92,31 +119,51 @@ def exercise(driver: Marionette, display: Display, xpi: Path, listener: socket.s
     def state() -> str:
         return driver.page("return document.querySelector(arguments[0]).dataset.state", PANEL)
 
-    for cancel in (False, True):
-        for name, value in (("question", QUESTION), ("context", TEXT), ("license", "CC0-1.0")):
+    for cancel in ((False, True) if listener is not None else (False,)):
+        for name, value in (("question", trial.question), ("context", trial.context), ("license", trial.license)):
             driver.page(FIELD, field(name), value)
         assert driver.page("return document.querySelector(arguments[0]).disabled", field("submit"))
-        assert not select.select([listener], [], [], 0)[0]
+        if listener is not None:
+            assert not select.select([listener], [], [], 0)[0]
         click("rights")
         assert driver.page("return document.querySelector(arguments[0]).disabled", field("submit"))
         click("consent")
         wait_for(lambda: not driver.page("return document.querySelector(arguments[0]).disabled", field("submit")))
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            observed = pool.submit(broker, listener, cancel=cancel)
+        if listener is None:
             click("submit")
-            if cancel:
-                wait_for(lambda: state() == "running")
-                click("cancel")
-            wait_for(lambda: state() == ("cancelled" if cancel else "complete"))
-            observed.result(timeout=15)
-        assert driver.page("return document.querySelector(arguments[0]).textContent", field("answer")) == (
-            "" if cancel else ANSWER
-        )
+            def terminal_state() -> str | None:
+                current = state()
+                return current if current in ("complete", "incomplete", "error", "cancelled") else None
+
+            terminal = wait_for(terminal_state, 2440)
+            assert terminal == "complete", f"Core-backed Mail trial ended in {terminal}"
+        else:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                observed = pool.submit(broker, listener, cancel=cancel)
+                click("submit")
+                if cancel:
+                    wait_for(lambda: state() == "running")
+                    click("cancel")
+                wait_for(lambda: state() == ("cancelled" if cancel else "complete"))
+                observed.result(timeout=15)
+        answer = driver.page("return document.querySelector(arguments[0]).textContent", field("answer"))
+        if not cancel:
+            result = driver.page(
+                "const data = document.querySelector(arguments[0]).dataset;"
+                "return [Number(data.peerCount), Number(data.synthesisLevels), data.cleanupConfirmed === 'true'];", PANEL
+            )
+            peers, levels, cleanup = result
+            assert answer.strip() and 1 <= peers <= 4 and 0 <= levels <= 16 and cleanup
+            receipt = {"answer_sha256": hashlib.sha256(answer.encode()).hexdigest(),
+                       "contributing_peers": peers, "synthesis_levels": levels, "cleanup_confirmed": True}
+        if listener is not None:
+            assert answer == ("" if cancel else ANSWER)
     driver.command("Addon:Uninstall", id=ADDON)
     driver.command("Marionette:Quit", flags=["eAttemptQuit"])
+    return receipt
 
 
-def run(archive: Path, xpi: Path) -> dict:
+def run(archive: Path, xpi: Path, trial: PublicTrial = FIXTURE, core_socket: Path | None = None) -> dict:
     assert os.geteuid() != 0 and {name for _, name in socket.if_nameindex()} == {"lo"}
     pins = json.loads((ROOT / "third_party/thunderbird-extension-smoke.json").read_bytes())["runtime_inputs"]
     with tempfile.TemporaryDirectory(prefix="vp-ai-", dir="/tmp") as tmp, ExitStack() as cleanup:
@@ -125,12 +172,14 @@ def run(archive: Path, xpi: Path) -> dict:
         home, profile, runtime = (work / name for name in ("home", "profile", "runtime"))
         for path in (home, profile, runtime):
             path.mkdir(mode=0o700)
-        endpoint = work / "public.sock"
-        listener = cleanup.enter_context(socket.socket(socket.AF_UNIX))
-        listener.bind(str(endpoint))
-        endpoint.chmod(0o600)
-        listener.listen(1)
-        listener.settimeout(12)
+        endpoint = core_socket if core_socket is not None else work / "public.sock"
+        listener = None
+        if core_socket is None:
+            listener = cleanup.enter_context(socket.socket(socket.AF_UNIX))
+            listener.bind(str(endpoint))
+            endpoint.chmod(0o600)
+            listener.listen(1)
+            listener.settimeout(12)
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                    XDG_RUNTIME_DIR=str(runtime), DISPLAY=":143", MOZ_CRASHREPORTER_DISABLE="1")
         subprocess.run(["python3", "-B", ROOT / "scripts/public_compute_install.py", "register",
@@ -155,17 +204,26 @@ def run(archive: Path, xpi: Path) -> dict:
             os.environ["DISPLAY"] = env["DISPLAY"]
             display = Display()
             cleanup.callback(display.x.XCloseDisplay, display.display)
-            exercise(Marionette(stream), display, xpi, listener)
+            receipt = exercise(Marionette(stream), display, xpi, trial, listener)
         assert thunderbird.wait(timeout=25) == 0 and not port_open(2828)
     assert not work.exists()
-    return {"passed": True, "broker": "synthetic-public-wire-fixture", "real_peer_execution": False,
-            "no_unapproved_connection": True, "native_answer": True, "native_cancel": True,
-            "profile_removed": True, "xpi_sha256": hashlib.sha256(xpi.read_bytes()).hexdigest()}
+    return {"passed": True, "broker": "core-public-service" if core_socket is not None else "synthetic-public-wire-fixture",
+            "native_answer": True, "profile_removed": True, "xpi_sha256": hashlib.sha256(xpi.read_bytes()).hexdigest(),
+            "question_sha256": hashlib.sha256(trial.question.encode()).hexdigest(),
+            "context_sha256": hashlib.sha256(trial.context.encode()).hexdigest(),
+            "no_unapproved_connection": core_socket is None, "native_cancel": core_socket is None,
+            "real_peer_execution": False, **receipt}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--xpi", required=True, type=Path)
+    parser.add_argument("--core-socket", type=Path)
+    parser.add_argument("--public-fixture", type=Path)
     args = parser.parse_args()
-    print(json.dumps(run(args.archive.resolve(strict=True), args.xpi.resolve(strict=True)), sort_keys=True))
+    if (args.core_socket is None) != (args.public_fixture is None):
+        parser.error("--core-socket and --public-fixture are required together")
+    trial = FIXTURE if args.public_fixture is None else PublicTrial.read(args.public_fixture)
+    print(json.dumps(run(args.archive.resolve(strict=True), args.xpi.resolve(strict=True),
+                         trial, args.core_socket), sort_keys=True))
