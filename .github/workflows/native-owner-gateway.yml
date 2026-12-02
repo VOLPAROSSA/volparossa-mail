@@ -1,0 +1,92 @@
+name: Native Postfix owner gateway
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/native-owner-gateway.yml'
+      - 'docs/external-smtp.md'
+      - 'packaging/systemd/**'
+      - 'scripts/*stalwart*.py'
+      - 'tests/owner-gateway.Dockerfile'
+      - 'tests/owner_gateway_postfix.py'
+      - 'third_party/stalwart/**'
+      - 'third_party/stalwart-source.json'
+      - 'third_party/stalwart-rust-toolchain.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-owner-gateway-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  external-smtp:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.14'
+      - id: archive
+        uses: VOLPAROSSA/.github/actions/ubuntu-archive@0b26926c9893b01713aded0d331efb1333ddf0c0
+      - name: Compile the pinned Stalwart Community from verified inputs
+        env:
+          ARCHIVE_CONFIG: ${{ steps.archive.outputs.config }}
+        run: |
+          sudo apt-get -c "$ARCHIVE_CONFIG" install -y --no-install-recommends \
+            bubblewrap clang libclang-dev pkg-config cmake gcc g++ make libssl-dev protobuf-compiler
+          mkdir -p build
+          python3 -B scripts/prepare_stalwart.py --fetch --output build/stalwart-0.16.24
+          python3 -B scripts/prepare_stalwart_toolchain.py --fetch --output build/stalwart-rust-1.98.1
+          python3 -B scripts/build_stalwart.py --fetch --output build/stalwart-community | tee build/compile.jsonl
+          tail -n 1 build/compile.jsonl | jq -e 'select(.community_compiled and .source_unchanged)' > build/compiled.json
+          printf '%s  %s\n' "$(jq -er .sha256 build/compiled.json)" \
+            build/stalwart-community/target/debug/stalwart | sha256sum --check
+      - name: Build the Debian 13 gateway fixture
+        run: |
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          docker build --platform linux/amd64 --tag volparossa-owner-gateway:trial - < tests/owner-gateway.Dockerfile
+      - name: Exercise verified STARTTLS and recover queued mail into Stalwart
+        run: |
+          stalwart="$PWD/build/stalwart-community/target/debug/stalwart"
+          docker run --rm --init --network none --cap-drop NET_RAW --cap-add NET_ADMIN \
+            --add-host mx.volparossa.test:192.0.2.10 --env VOLPAROSSA_GATEWAY_TRIAL=1 \
+            --mount "type=bind,src=$PWD,dst=/src,readonly" \
+            --mount "type=bind,src=$stalwart,dst=/inputs/stalwart,readonly" \
+            volparossa-owner-gateway:trial sh -eu -c '
+              ip -4 address add 192.0.2.10/32 dev lo
+              ip -4 address add 192.0.2.20/32 dev lo
+              exec setpriv --bounding-set=-net_admin --inh-caps=-all --ambient-caps=-all \
+                python3 -B /src/tests/owner_gateway_postfix.py
+            ' > build/postfix-gateway.json
+          jq -e --arg sha "$(jq -er .sha256 build/compiled.json)" --arg revision "$(git rev-parse HEAD)" '
+            select(all([.passed, .isolated_gateway, .owner_startup_probe_passed, .packaged_owner_initialized, .tls_hostname_verified,
+                .unknown_certificate_rejected, .wrong_hostname_rejected, .private_mailbox_ports_refused,
+                .online_mime_verified, .offline_mail_queued, .same_queue_id_verified, .same_mailbox_reopened,
+                .recovered_mime_verified, .queue_drained, .services_stopped][]; . == true)
+              and .server_sha256 == $sha and .inbox_messages == 2
+              and .unknown_recipient_status >= 500 and .unknown_recipient_status < 600
+              and .external_recipient_status >= 500 and .external_recipient_status < 600)
+            | . + {source_revision: $revision}
+          ' build/postfix-gateway.json > build/postfix-gateway-checked.json
+          mv build/postfix-gateway-checked.json build/postfix-gateway.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && hashFiles('build/compiled.json') != '' }}
+        with:
+          name: owner-postfix-gateway-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            build/compiled.json
+            build/postfix-gateway.json
+          if-no-files-found: error
+          retention-days: 14

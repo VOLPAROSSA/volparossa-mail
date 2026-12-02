@@ -82,11 +82,12 @@ def server(directory, domain, user, password, recovery=False):
         env.update(STALWART_RECOVERY_MODE="1", STALWART_RECOVERY_ADMIN=ADMIN + ":" + password)
     with subprocess.Popen([LIB / "stalwart", "--config", LIB / "store.json"], cwd=directory, env=env,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+        completed_setup = False
         try:
             deadline = time.monotonic() + 60
             while True:
                 if proc.poll() is not None:
-                    raise ValueError("Stalwart stopped during initialization")
+                    raise ValueError(f"Stalwart stopped during initialization (exit status {proc.returncode})")
                 try:
                     session = request(user, password)
                     break
@@ -95,6 +96,7 @@ def server(directory, domain, user, password, recovery=False):
                         raise ValueError("Stalwart setup listener did not become ready") from None
                     time.sleep(0.15)
             yield session
+            completed_setup = True
         finally:
             if proc.poll() is None:
                 proc.send_signal(signal.SIGINT)
@@ -103,9 +105,10 @@ def server(directory, domain, user, password, recovery=False):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
-                raise ValueError("Stalwart did not finish writing the mailbox") from None
-            if proc.returncode != 0:
-                raise ValueError("Stalwart did not shut down cleanly")
+                if completed_setup:
+                    raise ValueError("Stalwart did not finish writing the mailbox") from None
+            if completed_setup and proc.returncode != 0:
+                raise ValueError(f"Stalwart did not shut down cleanly (exit status {proc.returncode})")
 
 
 def pem_input(path, secret=False):
