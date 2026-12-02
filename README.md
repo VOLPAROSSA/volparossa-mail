@@ -105,11 +105,11 @@ inference.
 The [native package test](docs/evidence/README.md#ai-installation-beside-paired-mail)
 installed the extracted Linux bundle beside the published paired Mail alpha.
 It verified consent, answer display and cancellation with a synthetic broker.
-After AI removal, the same profile still opened the paired draft review. In the
-[live peer trial](https://github.com/VOLPAROSSA/volparossa/actions/runs/46933622165),
-Thunderbird displayed an answer from two real peers and cancelled a separate live
-task. The topology reported a route-continuity failure after the panel finished.
-Full route acceptance is tracked in [Core PR #494](https://github.com/VOLPAROSSA/volparossa/pull/494).
+After AI removal, the same profile still opened the paired draft review. The
+[protected live peer trial](docs/evidence/README.md#ai-with-live-core-peers)
+used the same add-on and native host bytes. Thunderbird displayed an answer
+from two real peers and cancelled a separate live task. Core verified the
+protected flows across two route contexts and confirmed cleanup.
 Thunderbird Assist and the evaluation of ThunderAI are separate from this integration.
 
 ## Own your mailbox

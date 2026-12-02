@@ -38,8 +38,29 @@ review again. The paired native host registration and Node runtime link retained
 their original values. [Exact run and source](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/46964263506)
 
 The original [installation receipt](public-ai-46964263506/receipt.json) binds
-both tested archives. The protected Core route for real-peer AI is tracked in
-[Core PR #494](https://github.com/VOLPAROSSA/volparossa/pull/494).
+both tested archives.
+
+## AI with live Core peers
+
+The [protected native trial](https://github.com/VOLPAROSSA/volparossa/actions/runs/46973841558)
+at Core `caa4aa81c2cfd15d6b688db49f99a62664d989a2` passed with two live peers in
+a disposable twelve-node topology. Thunderbird displayed their answer after
+21 signed jobs and two synthesis levels. It cancelled a separate task while
+two peer workers were active. The observer confirmed consent and worker
+cleanup. The report bound 455 completed Exit TLS flows to two verified route
+contexts, each with a separate control relay and two data relays. It recorded
+zero failed flows and complete cleanup.
+
+The Linux archive from Mail `4780d32701ee26a5ec04f6bdb2d5a4030e06b3e3` has
+SHA-256 `f3f3c74bc895ea4b00b6c7040bb7bcdf60003b0909fa1938a8f8ad4351de1db4`.
+The original Core and Mail artifacts match the XPI and native host hashes
+under `tests/verify_public_ai_bundle.py`. The Core
+`tests/integration/agent-cooperative-browser.py --client mail report` verifier
+also accepted the original smoke report and exact revision. The first answer
+in this hosted workload took 18 minutes and 27 seconds from consent.
+
+The [earlier peer trial](https://github.com/VOLPAROSSA/volparossa/actions/runs/46933622165)
+recorded a route-continuity failure after the answer and cancellation.
 
 ## Delivery between independent Core clients
 
