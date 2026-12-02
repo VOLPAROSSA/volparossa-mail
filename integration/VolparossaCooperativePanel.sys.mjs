@@ -21,7 +21,9 @@ const MESSAGES = Object.freeze({
   unavailable: "The cooperative core is unavailable. No cloud fallback was used.",
 });
 
-export function createVolparossaCooperativePanel(document, container) {
+export function createVolparossaCooperativePanel(document, container, {
+  connect = () => VolparossaCooperativeCompute.connect(),
+} = {}) {
   const create = (tag, value) => {
     const element = document.createElement(tag);
     if (value !== undefined) {
@@ -111,6 +113,14 @@ export function createVolparossaCooperativePanel(document, container) {
     rights.checked = consent.checked = false;
     update();
   };
+  const clearResult = () => {
+    output.textContent = "";
+    delete element.dataset.publicResult;
+    delete element.dataset.taskId;
+    delete element.dataset.peerCount;
+    delete element.dataset.synthesisLevels;
+    delete element.dataset.cleanupConfirmed;
+  };
   for (const field of [question, context, license]) {
     field.addEventListener("input", resetConsent);
     field.addEventListener("change", resetConsent);
@@ -135,11 +145,11 @@ export function createVolparossaCooperativePanel(document, container) {
     fields.forEach(field => { field.disabled = true; });
     submit.disabled = true;
     cancel.disabled = true;
-    output.textContent = "";
+    clearResult();
     element.dataset.state = "connecting";
     status.textContent = "Checking the cooperative core's public-task capabilities…";
     try {
-      client = await VolparossaCooperativeCompute.connect();
+      client = await connect();
       if (destroyed) {
         client.close();
         return;
@@ -151,6 +161,7 @@ export function createVolparossaCooperativePanel(document, container) {
         element.dataset.state = "running";
         status.textContent = "Public task admitted. Waiting for peer work, synthesis and confirmed worker termination…";
       } });
+      element.dataset.taskId = task.id;
       cancel.disabled = false;
       const result = await task.finished;
       if (!destroyed) {
@@ -159,6 +170,16 @@ export function createVolparossaCooperativePanel(document, container) {
         element.dataset.peerCount = String(result.provider_keys.length);
         element.dataset.synthesisLevels = String(result.synthesis_levels);
         element.dataset.cleanupConfirmed = "true";
+        element.dataset.publicResult = JSON.stringify({
+          source_manifest_id: result.source_manifest_id,
+          package_count: result.package_count,
+          total_parts: result.total_parts,
+          synthesis_levels: result.synthesis_levels,
+          provider_keys: result.provider_keys,
+          selected_provider_keys: result.selected_provider_keys,
+          execution_complete: result.execution_complete,
+          joining: result.joining,
+        });
         const mode = result.joining === "hierarchical_peer_synthesis" ? "Combined network answer" : "Network result";
         status.textContent = `${result.answer_complete ? mode : "Incomplete network answer"} · ${result.provider_keys.length} contributing peer(s) · ${result.synthesis_levels} synthesis level(s). Worker termination confirmed; public receipts retained. Model answers may still be incorrect.`;
       }
@@ -183,10 +204,13 @@ export function createVolparossaCooperativePanel(document, container) {
     if (!task || destroyed) {
       return;
     }
+    const cancelling = task;
     cancel.disabled = true;
     element.dataset.state = "cancelling";
     status.textContent = "Cancellation requested; waiting for remote worker termination. Public content already shared may remain.";
-    try { await task.cancel(); } catch (error) { if (!destroyed) { report(error); } }
+    try { await cancelling.cancel(); } catch (error) {
+      if (!destroyed && task === cancelling) report(error);
+    }
   });
   return {
     element,
@@ -198,18 +222,16 @@ export function createVolparossaCooperativePanel(document, container) {
       question.value = typeof prompt === "string" ? prompt : "";
       context.value = typeof selectedContext === "string" ? selectedContext : "";
       license.value = "";
-      output.textContent = "";
+      clearResult();
       resetConsent();
       element.dataset.state = "review";
-      delete element.dataset.peerCount;
-      delete element.dataset.synthesisLevels;
-      delete element.dataset.cleanupConfirmed;
       status.textContent = "Review the exact text and sharing permissions. Nothing has been sent.";
     },
     destroy() {
       destroyed = true;
       client?.close();
-      question.value = context.value = license.value = output.textContent = "";
+      question.value = context.value = license.value = "";
+      clearResult();
       rights.checked = consent.checked = false;
       element.remove();
     },

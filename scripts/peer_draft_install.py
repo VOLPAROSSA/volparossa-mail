@@ -3,6 +3,7 @@
 """Package Thunderbird paired mail or register its Linux native host."""
 
 import argparse
+from collections.abc import Iterable
 import gzip
 import json
 import os
@@ -40,7 +41,7 @@ BUNDLE_FILES: Final = (
 )
 
 
-def publish_once(source: Path, destination: Path) -> None:
+def publish_once(source: Path, destination: Path) -> bool:
     """Publish atomically, allowing another installer to finish the same file."""
     try:
         os.link(source, destination)
@@ -49,22 +50,39 @@ def publish_once(source: Path, destination: Path) -> None:
                 or destination.stat().st_size != source.stat().st_size
                 or destination.read_bytes() != source.read_bytes()):
             raise
+        return False
+    return True
 
 
-def package(path: Path) -> None:
+def package_xpi(path: Path, sources: Iterable[Path]) -> None:
     # Fixed ZIP metadata keeps the same extension sources reproducible.
     with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
         with zipfile.ZipFile(tmp, "w") as archive:
-            files = [
-                EXTENSION / name
-                for name in ("manifest.json", "background.js", "draft.html", "draft.css", "draft.mjs")
-            ]
-            for source in [*files, ROOT / "LICENSE"]:
+            for source in (*sources, ROOT / "LICENSE"):
                 entry = zipfile.ZipInfo(source.name)
                 entry.external_attr = 0o100644 << 16
                 archive.writestr(entry, source.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
         tmp.flush()
         publish_once(Path(tmp.name), path)
+
+
+def package(path: Path) -> None:
+    package_xpi(path, (EXTENSION / name for name in
+                       ("manifest.json", "background.js", "draft.html", "draft.css", "draft.mjs")))
+
+
+def write_bundle(path: Path, sources: dict[str, Path], executable: Path) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent) as output:
+        with gzip.GzipFile(filename="", fileobj=output, mode="wb", mtime=0) as compressed, \
+                tarfile.open(fileobj=compressed, mode="w") as archive:
+            for name, source in sorted(sources.items()):
+                info = tarfile.TarInfo(name)
+                info.mode = 0o755 if source == executable else 0o644
+                with source.open("rb") as payload:
+                    info.size = os.fstat(payload.fileno()).st_size
+                    archive.addfile(info, payload)
+        output.flush()
+        publish_once(Path(output.name), path)
 
 
 def bundle(path: Path) -> None:
@@ -74,17 +92,7 @@ def bundle(path: Path) -> None:
         package(xpi)
         sources = {name: ROOT / name for name in BUNDLE_FILES}
         sources[xpi.name] = xpi
-        output = staging / "bundle.tar.gz"
-        with output.open("wb") as stream, gzip.GzipFile(
-            filename="", fileobj=stream, mode="wb", mtime=0
-        ) as compressed, tarfile.open(fileobj=compressed, mode="w") as archive:
-            for name, source in sorted(sources.items()):
-                info = tarfile.TarInfo(name)
-                info.mode = 0o755 if source == HOST else 0o644
-                with source.open("rb") as payload:
-                    info.size = os.fstat(payload.fileno()).st_size
-                    archive.addfile(info, payload)
-        publish_once(output, path)
+        write_bundle(path, sources, HOST)
 
 
 def register(node):

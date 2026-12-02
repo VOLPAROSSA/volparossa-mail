@@ -1,0 +1,19 @@
+{
+  "manifest_version": 2,
+  "name": "VOLPAROSSA AI",
+  "version": "0.1.0",
+  "description": "Review and submit public text to the local VOLPAROSSA cooperative service.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "volparossa-public-ai@volparossa.local",
+      "strict_min_version": "157.0"
+    }
+  },
+  "permissions": ["nativeMessaging"],
+  "browser_action": {
+    "default_title": "VOLPAROSSA AI",
+    "default_windows": ["normal"]
+  },
+  "content_security_policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'",
+  "background": {"scripts": ["background.js"]}
+}

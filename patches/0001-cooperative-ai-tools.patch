@@ -12,11 +12,12 @@
                oncommand="openAddonsMgr();"/>
 --- a/mail/modules/moz.build
 +++ b/mail/modules/moz.build
-@@ -50,6 +50,9 @@
+@@ -50,6 +50,10 @@
      "TransportErrorUrlListener.sys.mjs",
      "UIDensity.sys.mjs",
      "UIFontSize.sys.mjs",
 +    "VolparossaCooperativeCompute.sys.mjs",
++    "GeckoComputeChannel.sys.mjs",
 +    "VolparossaCooperativePanel.sys.mjs",
 +    "VolparossaMailAI.sys.mjs",
      "XULStoreUtils.sys.mjs",

@@ -28,7 +28,7 @@ const result = {cleanup: {complete: true}, remote_cleanup_confirmed: true, retai
 const id = "a".repeat(32);
 function respond(event, value) {
   let resolved;
-  const client = Object.assign(Object.create(Client.prototype), {pending: new Map(), active: null});
+  const client = Object.assign(Object.create(Client.prototype), {pending: new Map(), active: null, clock: {clearTimeout}});
   client.pending.set(id, {type: event === "capabilities" ? "capabilities" : "submit", admitted: true,
     resolve: data => { resolved = data; }, reject: () => { throw new Error("unexpected rejection"); }});
   client._response({version: 1, id, event, [event === "capabilities" ? "capabilities" : "result"]: value});
@@ -48,18 +48,49 @@ for (const change of [{cleanup: {complete: false}}, {remote_cleanup_confirmed: f
   {joining: "hierarchical_peer_synthesis_incomplete"}]) {
   assert.throws(() => respond("result", {...result, ...change}), e => e.code === "invalid_response");
 }
-let requests = 0;
-const client = Object.assign(Object.create(Client.prototype), {capabilities: caps, closed: false, active: null,
-  _request: (operation, deadline) => { requests++; assert.equal(deadline, 1815000); return {id, operation}; }});
 const input = {question: "Public question", context: "Public context", license: "CC0-1.0", public_content: true, rights_confirmed: true};
-for (const change of [{public_content: false}, {rights_confirmed: false}, {license: ""},
-  {question: "€".repeat(171)}, {context: "x".repeat(4097)}, {context: " "}]) {
-  assert.throws(() => client.submit({...input, ...change}));
+async function exerciseChannel() {
+  const requests = [];
+  let sendEvent, closed = false, admitted = false;
+  const channel = {
+    start(receive) { sendEvent = receive; },
+    send(request) {
+      requests.push(request);
+      if (request.operation.type === "capabilities") {
+        sendEvent({version: 1, id: request.id, event: "capabilities", capabilities: caps});
+      }
+    },
+    close() { closed = true; },
+  };
+  let sequence = 0;
+  const client = await Client.connectChannel(channel, {
+    clock: {setTimeout, clearTimeout}, id: () => String(++sequence).padStart(32, "0"),
+  });
+  try {
+    for (const change of [{public_content: false}, {rights_confirmed: false}, {license: ""},
+      {question: "€".repeat(171)}, {context: "x".repeat(4097)}, {context: " "}]) {
+      assert.throws(() => client.submit({...input, ...change}));
+    }
+    assert.equal(requests.length, 1);
+    const task = client.submit({...input, onAdmitted: () => { admitted = true; }});
+    assert.equal(requests[1].operation.context, input.context);
+    assert.throws(() => client.submit(input), error => error.code === "busy");
+    sendEvent({version: 1, id: task.id, event: "admitted"});
+    assert.equal(admitted, true);
+    const cancelling = task.cancel();
+    assert.equal(requests[2].operation.task_id, task.id);
+    sendEvent({version: 1, id: requests[2].id, event: "cancel_requested", task_id: task.id});
+    assert.equal((await cancelling).task_id, task.id);
+    sendEvent({version: 1, id: task.id, event: "error", code: "cancelled"});
+    await assert.rejects(task.finished, error => error.code === "cancelled");
+    const another = client.submit(input);
+    sendEvent({version: 1, id: task.id, event: "admitted"});
+    await assert.rejects(another.finished, error => error.code === "invalid_response");
+    assert.equal(closed, true);
+  } finally {
+    client.close();
+  }
 }
-assert.equal(requests, 0);
-client.submit(input);
-assert.equal(requests, 1);
-assert.throws(() => client.submit(input), e => e.code === "busy");
 
 class Element {
   constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.dataset = {};
@@ -75,13 +106,18 @@ function document() {
   return {body: new Element("body"), createElement(tag) { const value = new Element(tag); nodes.push(value); return value; },
     get(name) { return nodes.find(node => node.id === "volparossa-public-" + name); }};
 }
-let connects = 0, submissions = 0, closes = 0, finish, reject, submitted;
+let connects = 0, submissions = 0, closes = 0, finish, reject, submitted, lateCancel;
+let holdCancellation = false;
 const FakeClient = {async connect() {
   connects++;
   return {capabilities: caps, submit(input) {
     submissions++; submitted = input; input.onAdmitted();
-    return {finished: new Promise((yes, no) => { finish = yes; reject = no; }),
-      cancel: async () => { reject({code: "cancelled"}); }};
+    return {id: submissions.toString(16).padStart(32, "0"),
+      finished: new Promise((yes, no) => { finish = yes; reject = no; }),
+      cancel: async () => {
+        if (holdCancellation) return new Promise((_resolve, rejectCancel) => { lateCancel = rejectCancel; });
+        reject({code: "cancelled"});
+      }};
   }, close() { closes++; }};
 }};
 const {createVolparossaCooperativePanel: panelFor} = load("VolparossaCooperativePanel.sys.mjs", "createVolparossaCooperativePanel",
@@ -91,6 +127,7 @@ async function approve(doc) {
   for (const name of ["rights", "consent"]) { doc.get(name).checked = true; await doc.get(name).emit("change"); }
 }
 (async () => {
+  await exerciseChannel();
   const doc = document(), panel = panelFor(doc, doc.body);
   await panel.ask("Public question", "Public context");
   assert.equal(connects, 0); assert.equal(submissions, 0); assert.equal(doc.get("submit").disabled, true);
@@ -109,8 +146,12 @@ async function approve(doc) {
   assert.equal(doc.get("answer").textContent, result.output.text);
   assert.equal(doc.get("answer").children.length, 0);
   assert.equal(panel.element.dataset.peerCount, "2"); assert.equal(panel.element.dataset.state, "complete");
+  assert.equal(JSON.parse(panel.element.dataset.publicResult).source_manifest_id, result.source_manifest_id);
+  assert.deepEqual(JSON.parse(panel.element.dataset.publicResult).provider_keys, result.provider_keys);
   assert.equal(doc.get("consent").checked, false); assert.equal(doc.get("submit").disabled, true);
   await panel.ask("Second public question", "Second public context");
+  assert.equal(panel.element.dataset.publicResult, undefined);
+  assert.equal(panel.element.dataset.taskId, undefined);
   assert.equal(submissions, 1); assert.equal(doc.get("license").value, "");
   await approve(doc);
   const cancelled = doc.get("submit").emit("click");
@@ -118,8 +159,20 @@ async function approve(doc) {
   await doc.get("cancel").emit("click"); await cancelled;
   assert.equal(panel.element.dataset.state, "cancelled"); assert.equal(doc.get("answer").textContent, "");
   assert.ok(doc.get("status").textContent.includes("may remain"));
+  holdCancellation = true;
+  await panel.ask("Third public question", "Third public context");
+  await approve(doc);
+  const completedDuringCancel = doc.get("submit").emit("click");
+  await new Promise(setImmediate);
+  const cancellationReply = doc.get("cancel").emit("click");
+  finish(result);
+  await completedDuringCancel;
+  lateCancel({code: "unavailable"});
+  await cancellationReply;
+  assert.equal(panel.element.dataset.state, "complete");
+  assert.equal(doc.get("answer").textContent, result.output.text);
   panel.destroy(); assert.equal(doc.body.children.length, 0);
-  assert.equal(doc.get("context").value, ""); assert.equal(closes, 2);
+  assert.equal(doc.get("context").value, ""); assert.equal(closes, 3);
   const {createVolparossaMailAI} = load("VolparossaMailAI.sys.mjs", "createVolparossaMailAI",
     {createVolparossaCooperativePanel: panelFor});
   const mailDoc = document(), before = {connects, submissions};

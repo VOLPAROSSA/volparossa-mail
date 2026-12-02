@@ -2,6 +2,11 @@ name: Native Thunderbird owner inbox
 
 on:
   workflow_dispatch:
+    inputs:
+      public_ai_only:
+        description: Run the Thunderbird public AI add-on trial
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
     paths:
@@ -30,11 +35,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.public_ai_only && '-public-ai' || '' }}
   cancel-in-progress: true
 
 jobs:
+  public-ai:
+    if: github.event_name == 'workflow_dispatch' && inputs.public_ai_only
+    uses: ./.github/workflows/native-public-ai.yml
+
   owner-inbox:
+    if: github.event_name != 'workflow_dispatch' || !inputs.public_ai_only
     runs-on: ubuntu-22.04
     timeout-minutes: 110
     defaults:
