@@ -33,6 +33,27 @@ MX: Final = "mx.volparossa.test"
 GATEWAY: Final = "192.0.2.10"
 SENDER: Final = "192.0.2.20"
 TLS: Final = Path("/etc/postfix/tls")
+OWNER_SETUP_ERRORS: Final = {
+    b"run under the service account in a private loopback namespace": "owner_setup_namespace",
+    b"a private state directory owned by the service account is required": "owner_setup_state_directory",
+    b"Stalwart stopped during initialization": "owner_setup_server_exited",
+    b"Stalwart setup listener did not become ready": "owner_setup_listener_timeout",
+    b"Stalwart did not finish writing the mailbox": "owner_setup_server_shutdown_timeout",
+    b"Stalwart did not shut down cleanly": "owner_setup_server_shutdown_failed",
+    b"Stalwart did not accept the setup request": "owner_setup_request_rejected",
+    b"Stalwart did not create x:Domain": "owner_setup_domain_rejected",
+    b"Stalwart did not create x:Account": "owner_setup_account_rejected",
+    b"Stalwart did not create x:NetworkListener": "owner_setup_listener_rejected",
+    b"Stalwart did not create x:MtaStageAuth": "owner_setup_auth_policy_rejected",
+    b"owner session did not match the created mailbox": "owner_setup_session_mismatch",
+    b"the server did not advertise its loopback JMAP endpoint": "owner_setup_endpoint_mismatch",
+    b"owner inbox did not become available": "owner_setup_inbox_unavailable",
+    b"SQLite did not verify the new mailbox": "owner_setup_database_validation_failed",
+    b"PermissionError": "owner_setup_permission",
+    b"FileNotFoundError": "owner_setup_input_missing",
+    b"OperationalError": "owner_setup_database_error",
+    b"TimeoutError": "owner_setup_request_timeout",
+}
 
 
 class TrialFailure(RuntimeError):
@@ -88,8 +109,34 @@ def prepare_owner(password: str) -> None:
     result = subprocess.run([sys.executable, "-B", LIB / "initialize-owner.py", OWNER],
         input=(password + "\n").encode(), capture_output=True, timeout=180, cwd=STATE,
         user=owner.pw_uid, group=owner.pw_gid, extra_groups=[])
-    check(result.returncode == 0 and result.stdout == b"Owner mailbox ready for the VOLPAROSSA Mail service.\n",
-          "packaged_owner_setup_failed")
+    if result.returncode != 0:
+        raise TrialFailure(owner_setup_error(result.stderr))
+    check(result.stdout == b"Owner mailbox ready for the VOLPAROSSA Mail service.\n",
+          "owner_setup_success_response_invalid")
+
+
+def owner_setup_error(stderr: bytes) -> str:
+    if stderr.startswith(b"Mailbox initialization failed (") and stderr.endswith(b")\n"):
+        detail = stderr.removeprefix(b"Mailbox initialization failed (").removesuffix(b")\n")
+        return OWNER_SETUP_ERRORS.get(detail, "owner_setup_unclassified")
+    return "owner_setup_unclassified"
+
+
+def missing_stalwart_libraries() -> list[str] | None:
+    try:
+        owner = pwd.getpwnam("volparossa-mail")
+        loader = subprocess.run(["ldd", LIB / "stalwart"], capture_output=True, timeout=5,
+                                env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+                                user=owner.pw_uid, group=owner.pw_gid, extra_groups=[])
+    except (KeyError, OSError, subprocess.SubprocessError):
+        return None
+    if len(loader.stdout) > 16384:
+        return None
+    names = re.findall(rb"^[ \t]*(lib[A-Za-z0-9_+.-]{1,60}\.so(?:\.[0-9]{1,3}){0,4}) => not found$",
+                       loader.stdout, re.MULTILINE)
+    if loader.returncode != 0 and not names:
+        return None
+    return sorted({name.decode("ascii") for name in names})[:16]
 
 
 @contextmanager
@@ -287,7 +334,11 @@ if __name__ == "__main__":
     try:
         print(json.dumps(run()))
     except TrialFailure as error:
-        print(json.dumps({"passed": False, "error": str(error)}))
+        code = str(error)
+        failure: dict[str, bool | str | list[str] | None] = {"passed": False, "error": code}
+        if code in ("owner_setup_server_exited", "owner_setup_server_shutdown_failed"):
+            failure["missing_stalwart_libraries"] = missing_stalwart_libraries()
+        print(json.dumps(failure))
         sys.exit(1)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, smtplib.SMTPException) as error:
         print(json.dumps({"passed": False, "error": type(error).__name__}))

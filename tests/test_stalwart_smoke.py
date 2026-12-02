@@ -8,6 +8,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import owner_gateway_postfix as gateway
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import smoke_stalwart as smoke
@@ -73,6 +75,26 @@ class StalwartSmokeTests(unittest.TestCase):
             'properties': ['name', 'private-unknown'], 'description': 'secret password here'})
         self.assertEqual(error.diagnostic, {'type': 'invalidProperties', 'properties': ['name']})
         self.assertNotIn('secret', str(error.diagnostic))
+
+    def test_gateway_failure_projection_excludes_unexpected_initializer_and_loader_output(self):
+        classify = gateway.owner_setup_error
+        self.assertEqual(classify(b"Mailbox initialization failed (Stalwart did not shut down cleanly)\n"),
+                         "owner_setup_server_shutdown_failed")
+        for invalid in (b"secret output", b"Mailbox initialization failed (secret output)\n",
+                        b"Mailbox initialization failed (PermissionError)\nextra output\n"):
+            self.assertEqual(classify(invalid), "owner_setup_unclassified")
+        loader = SimpleNamespace(returncode=0, stdout=(
+            b"\tlibexample.so.1 => not found\n"
+            b"\tlibresolved.so.1 => /private/path (0x1234)\n"
+            b"\t/private/secret => not found\n"))
+        owner = SimpleNamespace(pw_uid=4100, pw_gid=4200)
+        with patch.object(gateway.pwd, "getpwnam", return_value=owner), \
+                patch.object(gateway.subprocess, "run", return_value=loader) as trace:
+            self.assertEqual(gateway.missing_stalwart_libraries(), ["libexample.so.1"])
+            self.assertEqual(trace.call_args.kwargs["user"], owner.pw_uid)
+            self.assertEqual(trace.call_args.kwargs["group"], owner.pw_gid)
+            loader.stdout = b"x" * 16385
+            self.assertIsNone(gateway.missing_stalwart_libraries())
 
 
 if __name__ == '__main__':
