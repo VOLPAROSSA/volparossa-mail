@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Build the Thunderbird add-on or register the matching Linux native mail host."""
+"""Package Thunderbird paired mail or register its Linux native host."""
 
 import argparse
+import gzip
 import json
 import os
 from pathlib import Path
 import shutil
+import tarfile
 import tempfile
+from typing import Final
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,9 +18,29 @@ EXTENSION = ROOT / "extensions/volparossa-peer-draft"
 HOST = ROOT / "integration/peer-mail/thunderbird-host.py"
 ADDON_ID = "volparossa-peer-draft@volparossa.local"
 NAME = "org.volparossa.peer_mail"
+BUNDLE_FILES: Final = (
+    "LICENSE",
+    "THIRD_PARTY_LICENSES.md",
+    "docs/paired-mail-linux.md",
+    "extensions/volparossa-mail-host/jmap.mjs",
+    "integration/peer-mail/accept.py",
+    "integration/peer-mail/contacts.py",
+    "integration/peer-mail/import-mime.mjs",
+    "integration/peer-mail/pickup.py",
+    "integration/peer-mail/send_selected.py",
+    "integration/peer-mail/thunderbird-host.py",
+    "integration/signal-mail/cli.mjs",
+    "integration/signal-mail/deposit.py",
+    "integration/signal-mail/files.mjs",
+    "integration/signal-mail/package-lock.json",
+    "integration/signal-mail/package.json",
+    "integration/signal-mail/protocol.mjs",
+    "integration/signal-mail/route.mjs",
+    "scripts/peer_draft_install.py",
+)
 
 
-def publish_once(source, destination):
+def publish_once(source: Path, destination: Path) -> None:
     """Publish atomically, allowing another installer to finish the same file."""
     try:
         os.link(source, destination)
@@ -28,7 +51,7 @@ def publish_once(source, destination):
             raise
 
 
-def package(path):
+def package(path: Path) -> None:
     # Fixed ZIP metadata keeps the same extension sources reproducible.
     with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
         with zipfile.ZipFile(tmp, "w") as archive:
@@ -42,6 +65,26 @@ def package(path):
                 archive.writestr(entry, source.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
         tmp.flush()
         publish_once(Path(tmp.name), path)
+
+
+def bundle(path: Path) -> None:
+    with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+        staging = Path(temp)
+        xpi = staging / "volparossa-peer-draft.xpi"
+        package(xpi)
+        sources = {name: ROOT / name for name in BUNDLE_FILES}
+        sources[xpi.name] = xpi
+        output = staging / "bundle.tar.gz"
+        with output.open("wb") as stream, gzip.GzipFile(
+            filename="", fileobj=stream, mode="wb", mtime=0
+        ) as compressed, tarfile.open(fileobj=compressed, mode="w") as archive:
+            for name, source in sorted(sources.items()):
+                info = tarfile.TarInfo(name)
+                info.mode = 0o755 if source == HOST else 0o644
+                with source.open("rb") as payload:
+                    info.size = os.fstat(payload.fileno()).st_size
+                    archive.addfile(info, payload)
+        publish_once(output, path)
 
 
 def register(node):
@@ -85,7 +128,9 @@ def register(node):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
-    actions.add_parser("package").add_argument("xpi", type=Path)
+    if EXTENSION.is_dir():
+        actions.add_parser("package").add_argument("xpi", type=Path)
+        actions.add_parser("bundle").add_argument("archive", type=Path)
     registration = actions.add_parser("register")
     registration.add_argument("--node", type=Path, default=shutil.which("node"), help="Node executable used for pairing")
     args = parser.parse_args()
@@ -93,6 +138,9 @@ if __name__ == "__main__":
     if args.action == "package":
         package(args.xpi)
         print(args.xpi)
+    elif args.action == "bundle":
+        bundle(args.archive)
+        print(args.archive)
     else:
         if args.node is None:
             registration.error("provide --node or put the pairing runtime on PATH")

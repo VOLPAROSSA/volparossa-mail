@@ -1,5 +1,9 @@
 # Send a local Thunderbird draft to a paired contact
 
+To install from a Linux package, follow the
+[paired Mail installation guide](../../docs/paired-mail-linux.md).
+The following instructions build the add-on from source.
+
 This Linux add-on sends the selected saved draft to the one address approved
 in the owner’s Mail address book. Use `contacts.py pair` on each owner’s
 device to authorize the other address and its trusted identities. The native host reads its configuration from

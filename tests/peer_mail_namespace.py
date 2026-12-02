@@ -15,6 +15,7 @@ from smoke_thunderbird_stalwart import stage_thunderbird
 
 def run(args):
     draft = args.draft or args.compose
+    runtime = args.bundle_root.resolve(strict=True) if args.bundle_root else ROOT
     node, stalwart, core = (p.resolve(strict=True) for p in (args.node, args.stalwart, args.core_dir))
     assert os.geteuid() != 0 and node.is_file() and stalwart.is_file() and (core / "volparossa").is_file()
     assert (core / "mailbox-provider-pair").is_file()
@@ -43,10 +44,12 @@ globalThis.fetch = async (url, options) => {
         mounts = [(Path("/" + name), "/" + name) for name in ("bin", "lib", "lib64", "sbin")
                   if Path("/" + name).exists()]
         mounts.extend((
-            (ROOT / "integration/peer-mail", "/mail/integration/peer-mail"),
-            (ROOT / "integration/signal-mail", "/mail/integration/signal-mail"),
-            (ROOT / "extensions/volparossa-mail-host", "/mail/extensions/volparossa-mail-host"),
-            (ROOT / "tests", "/mail/tests"), (ROOT / "scripts", "/mail/scripts"),
+            (runtime / "integration/peer-mail", "/mail/integration/peer-mail"),
+            (runtime / "integration/signal-mail", "/mail/integration/signal-mail"),
+            (runtime / "extensions/volparossa-mail-host", "/mail/extensions/volparossa-mail-host"),
+            (ROOT / "tests", "/mail/tests"),
+            (ROOT / "scripts", "/mail/scripts"),
+            (runtime / "scripts/peer_draft_install.py", "/mail/scripts/peer_draft_install.py"),
             (ROOT / "packaging/systemd/store.json", "/usr/local/libexec/volparossa-mail/store.json"),
             (ROOT / "packaging/systemd/initialize-owner.py", "/usr/local/libexec/volparossa-mail/initialize-owner.py"),
             (tmp / "thunderbird", "/opt/thunderbird"), (args.xvfb.resolve(strict=True), "/opt/Xvfb"),
@@ -55,9 +58,12 @@ globalThis.fetch = async (url, options) => {
             (stalwart, "/usr/local/libexec/volparossa-mail/stalwart"), (shim, "/trial/lost-import.mjs"),
         ))
         if draft:
-            from peer_draft_install import package
-            package(tmp / "peer-draft.xpi")
-            mounts.append((tmp / "peer-draft.xpi", "/opt/peer-draft.xpi"))
+            xpi = runtime / "volparossa-peer-draft.xpi"
+            if not args.bundle_root:
+                from peer_draft_install import package
+                xpi = tmp / "peer-draft.xpi"
+                package(xpi)
+            mounts.append((xpi, "/opt/peer-draft.xpi"))
         guest = "thunderbird_peer_draft_guest.py" if draft else "peer_mail_guest.py"
         for source, dest in mounts:
             cmd.extend(("--ro-bind", str(source), dest))
@@ -85,6 +91,7 @@ if __name__ == "__main__":
     kind = parser.add_mutually_exclusive_group()
     kind.add_argument("--compose", action="store_true", help="edit and save a new native Thunderbird draft before sending")
     kind.add_argument("--draft", action="store_true", help="select and send a local draft in native Thunderbird")
+    parser.add_argument("--bundle-root", type=Path, help="unpacked Linux bundle with locked npm dependencies")
     for name in ("node", "stalwart", "core-dir", "thunderbird-archive", "xvfb"):
         parser.add_argument("--" + name, required=True, type=Path)
     print(json.dumps(run(parser.parse_args()), sort_keys=True))

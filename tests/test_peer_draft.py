@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import base64
+import gzip
 import importlib.util
 import io
 import json
@@ -21,6 +22,22 @@ import peer_draft_install as installer
 
 
 class PeerDraft(unittest.TestCase):
+    def test_bundle_is_reproducible_and_preserves_a_different_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            first = Path(temp) / "first.tar.gz"
+            second = Path(temp) / "second.tar.gz"
+            installer.bundle(first)
+            installer.bundle(second)
+            installer.bundle(first)
+            self.assertEqual(first.read_bytes(), second.read_bytes())
+            with gzip.GzipFile(first, "rb") as archive:
+                self.assertTrue(archive.read(1))
+                self.assertEqual(archive.mtime, 0)
+            second.write_bytes(b"existing owner file")
+            with self.assertRaises(FileExistsError):
+                installer.bundle(second)
+            self.assertEqual(second.read_bytes(), b"existing owner file")
+
     def test_registration_reuses_the_selected_runtime_and_preserves_other_files(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, HOME=temp):
             first, second = (Path(temp) / name for name in ("node-a", "node-b"))

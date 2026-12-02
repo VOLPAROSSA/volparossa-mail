@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/native-owner-inbox.yml'
+      - 'docs/paired-mail-linux.md'
       - 'extensions/volparossa-mail-host/**'
       - 'extensions/volparossa-peer-draft/**'
       - 'scripts/peer_draft_install.py'
@@ -116,11 +117,21 @@ jobs:
           mkdir "$RUNNER_TEMP/mail-core-pair"
           install -m 0555 target/debug/volparossa target/debug/examples/mailbox-provider-pair "$RUNNER_TEMP/mail-core-pair/"
 
+      - name: Build and unpack the Linux paired Mail package
+        run: |
+          mkdir -p build/paired-mail-linux
+          python3 -B scripts/peer_draft_install.py bundle build/volparossa-paired-mail-linux.tar.gz
+          (cd build && sha256sum volparossa-paired-mail-linux.tar.gz > volparossa-paired-mail-linux.tar.gz.sha256)
+          tar -xzf build/volparossa-paired-mail-linux.tar.gz -C build/paired-mail-linux
+          npm ci --prefix build/paired-mail-linux/integration/signal-mail --ignore-scripts --no-audit --no-fund
+          (
+            cd build/paired-mail-linux
+            echo 'e24a9e4c701686327d602944de2fc383bccf1b93c371661dd5998f97d8aed7d4  integration/signal-mail/node_modules/@signalapp/libsignal-client/prebuilds/linux-x64/@signalapp+libsignal-client.node' | sha256sum --check
+          )
+
       - name: Deliver a complete Signal-encrypted message to an offline owner
         run: |
-          npm ci --prefix integration/signal-mail --ignore-scripts --no-audit --no-fund
-          echo 'e24a9e4c701686327d602944de2fc383bccf1b93c371661dd5998f97d8aed7d4  integration/signal-mail/node_modules/@signalapp/libsignal-client/prebuilds/linux-x64/@signalapp+libsignal-client.node' | sha256sum --check
-          python3 -B tests/peer_mail_namespace.py --node "$(command -v node)" \
+          python3 -B tests/peer_mail_namespace.py --bundle-root build/paired-mail-linux --node "$(command -v node)" \
             --stalwart build/stalwart-community/target/debug/stalwart --core-dir "$RUNNER_TEMP/mail-core-pair" \
             --thunderbird-archive build/thunderbird.tar.xz --xvfb /usr/bin/Xvfb \
             > build/owner-inbox/peer-mail.json
@@ -135,17 +146,28 @@ jobs:
 
       - name: Send a native Thunderbird draft to its paired owner
         run: |
-          python3 -B scripts/peer_draft_install.py package build/owner-inbox/volparossa-peer-draft.xpi
+          cp build/paired-mail-linux/volparossa-peer-draft.xpi build/owner-inbox/
           for trial in draft compose; do
             receipt="build/owner-inbox/peer-$trial.json"
-            python3 -B tests/peer_mail_namespace.py --"$trial" --node "$(command -v node)" \
+            python3 -B tests/peer_mail_namespace.py --"$trial" --bundle-root build/paired-mail-linux \
+              --node "$(command -v node)" \
               --stalwart build/stalwart-community/target/debug/stalwart --core-dir "$RUNNER_TEMP/mail-core-pair" \
               --thunderbird-archive build/thunderbird.tar.xz --xvfb /usr/bin/Xvfb > "$receipt"
             jq -e '.owner_registered_both_contacts and .receiver_picked_up_paired_invitation and .native_toolbar_and_send_clicked and .original_correspondence_bytes and .verified_import_acknowledgements == 2 and .receiver_inbox.message_body_displayed' "$receipt"
           done
           jq -e '.edited_and_saved_in_composer and .filelink_refused_before_custody and .oversize_encrypted_message_refused_before_custody' build/owner-inbox/peer-compose.json
       - name: Export the proven Linux mailbox runtime for the routed Core trial
-        run: python3 -I -B scripts/export_mail_custody.py
+        run: python3 -I -B scripts/export_mail_custody.py --modules build/paired-mail-linux/integration/signal-mail/node_modules
+
+      - name: Keep the tested Linux paired Mail package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paired-mail-linux-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            build/volparossa-paired-mail-linux.tar.gz
+            build/volparossa-paired-mail-linux.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Keep the signed-custody QA runtime
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
