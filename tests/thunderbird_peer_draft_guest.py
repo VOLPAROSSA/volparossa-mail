@@ -164,10 +164,7 @@ def click_draft(driver, screen, source, compose):
     assert Path(registered).with_suffix(".node").resolve(strict=True) == Path(NODE)
     assert shutil.which("node") != NODE
     assert driver.command("Addon:Install", path="/opt/peer-draft.xpi", temporary=False) == ADDON
-    if driver.chrome(
-        "return document.elementFromPoint(850,20)?.tagName.toLowerCase()==='account-hub-container'"
-    ):
-        screen.click(938, 206)
+    dismiss_account_hub(driver, screen)
     if compose:
         uri, original = save_in_composer(driver, screen, source)
     else:
@@ -256,8 +253,18 @@ def close_review(driver):
     wait_for(lambda: driver.chrome(PANE + "return !!pane?.folderPane"))
 
 
+def dismiss_account_hub(driver, screen):
+    def hub_is_open():
+        return driver.chrome('return !!document.querySelector("account-hub-container")?.modal?.open')
+
+    if hub_is_open():
+        screen.press("Escape")
+        wait_for(lambda: not hub_is_open())
+
+
 def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
            recipient="owner@volparossa.test", send_enabled=True):
+    dismiss_account_hub(driver, screen)
     driver.chrome(PANE + "pane.displayFolder(arguments[0])", uri)
     coords = wait_for(
         lambda: driver.chrome(
