@@ -147,8 +147,38 @@ certificates configured in that store. Review the listeners before starting it
 and use unprivileged ports. The service runs under a dedicated account and
 restarts after an unexpected exit.
 
-From this checkout, install the unit and a verified Community executable on the
-owner's system. Keep the original server stopped during a migration.
+#### Install the Debian 13 amd64 owner mailbox
+
+The optional owner mailbox uses the same Core installation as the Mail client.
+A fresh installation leaves the service disabled. Get the
+`owner-mailbox-debian-*` artifact via the authenticated development channel.
+Verify the archive against `SHA256SUMS`, then run the shared installer and
+initialize the mailbox. [Owner mailbox package workflow](https://github.com/VOLPAROSSA/volparossa-mail/actions/workflows/mail-owner-package.yml)
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf volparossa-mail-owner-debian13-amd64.tar.gz
+./installer/install
+./installer/install --install
+sudo volparossa-mail-owner init owner@example.test
+sudo systemctl enable --now volparossa-mail.service
+```
+
+Choose your own lowercase mailbox address and enter the password twice at the
+hidden prompt. To add IMAP over TLS at setup, follow the certificate instructions
+below and append both options to `volparossa-mail-owner init`. The package creates
+the service account so you can put the files in a private directory it can
+access, such as one under `/etc/volparossa-mail/`. The setup service isolates home
+and temporary directories.
+The installed service runs as `volparossa-mail` and uses
+`/var/lib/volparossa-mail/store.sqlite`. Removing the package stops its service
+and preserves the mailbox there. Back up the store before migrating a manual
+installation, then select the packaged unit before starting the restored mailbox.
+
+#### Install from a source checkout
+
+Install the unit and a verified Community executable on the owner's system.
+Keep the original server stopped during a migration.
 
 ```sh
 sudo systemd-sysusers packaging/systemd/volparossa-mail.conf

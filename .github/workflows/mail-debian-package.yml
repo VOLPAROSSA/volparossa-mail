@@ -9,6 +9,7 @@ on:
       - 'LICENSE'
       - 'THIRD_PARTY_LICENSES.md'
       - 'docs/paired-mail-linux.md'
+      - 'packaging/debian.py'
       - 'packaging/mail_debian.py'
       - 'packaging/verified_archives.py'
       - 'packaging/node-linux-x64.json'

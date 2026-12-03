@@ -1,0 +1,128 @@
+name: Mail owner mailbox Debian candidate
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/mail-owner-package.yml'
+      - 'LICENSE'
+      - 'packaging/debian.py'
+      - 'packaging/owner-copyright'
+      - 'packaging/owner_debian.py'
+      - 'packaging/stalwart-owner-pin.json'
+      - 'packaging/systemd/**'
+      - 'packaging/verified_archives.py'
+      - 'scripts/smoke_stalwart.py'
+      - 'scripts/stalwart_owner_smtp.py'
+      - 'tests/owner_imaps.py'
+      - 'tests/owner_service_actions.sh'
+      - 'tests/owner_service_guest.py'
+      - 'tests/standalone-mail-installer-pin.json'
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  owner-package:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      OWNER_DEB: volparossa-mail-owner_0.16.24-1_amd64.deb
+      OWNER_ARCHIVE: volparossa-mail-owner-debian13-amd64.tar.gz
+      STALWART_SHA256: 7aae97b8d5c43d2d44502bf519b53bd444b6b758cf7056ab95411e12ffc4f3ef
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: VOLPAROSSA/volparossa
+          ref: a7f0822e86b06f551a27f0ddf09cf34b962f3182
+          path: build/core-source
+          persist-credentials: false
+          sparse-checkout: |
+            packaging
+            tests/packaging
+      - name: Verify the original Core, Mail and Stalwart inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          core=build/core-source/tests/packaging
+          jq '[.[] | select(.files[] | .output == "core.deb" or .output == "volparossa-app-install")]' \
+            "$core/mail-app-bundle-pins.json" > "$RUNNER_TEMP/owner-core-pins.json"
+          python3 -B "$core/original-actions-artifacts.py" "$RUNNER_TEMP/owner-core-pins.json" "$RUNNER_TEMP/owner-input"
+          python3 -B "$core/original-actions-artifacts.py" tests/standalone-mail-installer-pin.json "$RUNNER_TEMP/mail-input"
+          python3 -B "$core/original-actions-artifacts.py" packaging/stalwart-owner-pin.json "$RUNNER_TEMP/stalwart-input"
+      - name: Package the pinned server and build its installer with Core
+        run: |
+          set -euo pipefail
+          mkdir -m 0700 build/owner-package "$RUNNER_TEMP/owner-install"
+          export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+          out="$PWD/build/owner-package"
+          cp "$RUNNER_TEMP/stalwart-input/stalwart-runtime.tar.gz" "$RUNNER_TEMP/invalid-stalwart.tar.gz"
+          printf x | dd of="$RUNNER_TEMP/invalid-stalwart.tar.gz" bs=1 count=1 conv=notrunc status=none
+          if python3 -B packaging/owner_debian.py --runtime "$RUNNER_TEMP/invalid-stalwart.tar.gz" \
+              --output "$out/invalid.deb" --source-date-epoch "$SOURCE_DATE_EPOCH"; then
+            exit 1
+          fi
+          test ! -e "$out/invalid.deb"
+          python3 -B packaging/owner_debian.py --runtime "$RUNNER_TEMP/stalwart-input/stalwart-runtime.tar.gz" \
+            --output "$out/$OWNER_DEB" --source-date-epoch "$SOURCE_DATE_EPOCH"
+          dpkg-deb --fsys-tarfile "$out/$OWNER_DEB" | tar -xOf - ./usr/lib/volparossa-mail-owner/stalwart > "$RUNNER_TEMP/stalwart"
+          printf '%s  %s\n' "$STALWART_SHA256" "$RUNNER_TEMP/stalwart" | sha256sum --check
+          chmod 0555 "$RUNNER_TEMP/stalwart"
+          ln "$out/$OWNER_DEB" "$RUNNER_TEMP/owner-input/app.deb"
+          sh build/core-source/packaging/build-app-bundle.sh --build "$RUNNER_TEMP/owner-input" \
+            "$RUNNER_TEMP/owner-install/$OWNER_ARCHIVE"
+      - name: Install Mail then reuse its Core for the dormant owner mailbox on Debian 13
+        run: |
+          set -euo pipefail
+          mv "$RUNNER_TEMP/mail-input/mail.tar.gz" "$RUNNER_TEMP/owner-install/"
+          docker build --tag volparossa-owner-mailbox-proof --build-arg "STALWART_SHA256=$STALWART_SHA256" \
+            -f - "$RUNNER_TEMP/owner-install" <<'DOCKERFILE'
+          FROM debian:13-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+          ARG STALWART_SHA256
+          RUN apt-get update
+          RUN --mount=type=bind,source=mail.tar.gz,target=/tmp/mail.tar.gz,readonly \
+              --mount=type=bind,source=volparossa-mail-owner-debian13-amd64.tar.gz,target=/tmp/owner.tar.gz,readonly \
+              mkdir /tmp/mail /tmp/owner \
+              && tar -xzf /tmp/mail.tar.gz -C /tmp/mail \
+              && tar -xzf /tmp/owner.tar.gz -C /tmp/owner \
+              && /tmp/owner/installer/volparossa-app-install --check-core | grep -F '"state":"missing"' \
+              && printf 'y\n' | DEBIAN_FRONTEND=noninteractive /tmp/mail/installer/install --install \
+              && sha256sum /usr/bin/volparossa /usr/bin/volparossa-agent /usr/bin/volparossa-mail > /tmp/installed.sha256 \
+              && rm /tmp/owner/installer/core.deb /tmp/owner/installer/private-dns-worker.deb \
+              && /tmp/owner/installer/volparossa-app-install --check-core | grep -F '"state":"compatible"' \
+              && printf 'y\n' | DEBIAN_FRONTEND=noninteractive /tmp/owner/installer/install --install \
+              && sha256sum --check --strict /tmp/installed.sha256 \
+              && dpkg-query -W -f='${Status} ${Version}\n' volparossa-mail-owner | grep -Fx 'install ok installed 0.16.24-1' \
+              && getent passwd volparossa-mail >/dev/null \
+              && test ! -e /var/lib/volparossa-mail \
+              && test ! -e /etc/systemd/system/multi-user.target.wants/volparossa-mail.service \
+              && test "$(sha256sum /usr/lib/volparossa-mail-owner/stalwart | cut -d' ' -f1)" = "$STALWART_SHA256" \
+              && rm -r /tmp/mail /tmp/owner /tmp/installed.sha256 /var/lib/apt/lists
+          DOCKERFILE
+      - name: Deliver and recover mail with the installed systemd service
+        run: |
+          set -euo pipefail
+          out="$PWD/build/owner-package"
+          bash tests/owner_service_actions.sh "$RUNNER_TEMP/stalwart" "$STALWART_SHA256" "$out" "$out/$OWNER_DEB"
+          cp "$RUNNER_TEMP/owner-install/$OWNER_ARCHIVE" "$out/"
+          cd "$out"
+          sha256sum "$OWNER_DEB" "$OWNER_ARCHIVE" > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: owner-mailbox-debian-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: build/owner-package/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

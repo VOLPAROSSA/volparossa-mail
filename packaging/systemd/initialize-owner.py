@@ -25,7 +25,8 @@ import tempfile
 import time
 
 STATE = Path("/var/lib/volparossa-mail")
-LIB = Path("/usr/local/libexec/volparossa-mail")
+PACKAGED_LIB = Path("/usr/lib/volparossa-mail-owner")
+LIB = PACKAGED_LIB if Path(__file__).parent == PACKAGED_LIB else Path("/usr/local/libexec/volparossa-mail")
 MAIL = "urn:ietf:params:jmap:mail"
 ADMIN = "setup-admin"
 IMAP_PORT = 2993

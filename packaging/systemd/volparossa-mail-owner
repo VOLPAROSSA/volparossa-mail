@@ -1,0 +1,46 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+set -eu
+
+if [ "${1-}" = '--help' ] || [ "$#" -eq 0 ]; then
+    printf '%s\n' 'Usage: sudo volparossa-mail-owner init ADDRESS [--imap-cert FILE --imap-key FILE]'
+    exit 0
+fi
+if [ "$1" != init ] || [ "$#" -lt 2 ]; then
+    printf '%s\n' 'Expected init and a mailbox address. See volparossa-mail-owner --help.' >&2
+    exit 64
+fi
+shift
+io=--pipe
+if [ -t 0 ] && [ -t 1 ]; then
+    io=--pty
+elif [ -t 0 ]; then
+    printf '%s\n' 'Connect standard output to a terminal for the password prompt.' >&2
+    exit 1
+fi
+if [ "$(id -u)" -ne 0 ]; then
+    printf '%s\n' 'Run mailbox initialization as root.' >&2
+    exit 77
+fi
+
+unit=volparossa-mail.service
+account=volparossa-mail
+state=/var/lib/volparossa-mail
+systemctl daemon-reload
+if [ "$(systemctl show --property=FragmentPath --value "$unit")" != "/usr/lib/systemd/system/$unit" ] ||
+   systemctl is-active --quiet "$unit"; then
+    printf '%s\n' 'Initialization requires the installed package service to be selected and stopped.' >&2
+    exit 1
+fi
+
+systemd-sysusers /usr/lib/sysusers.d/volparossa-mail.conf
+if [ ! -e "$state" ] && [ ! -L "$state" ]; then
+    install -d -m 0700 -o "$account" -g "$account" "$state"
+fi
+
+exec systemd-run --quiet "$io" --wait --collect \
+    --property=PrivateNetwork=yes --property=User="$account" --property=Group="$account" \
+    --property=UMask=0077 --property=LimitCORE=0 --property=NoNewPrivileges=yes \
+    --property=CapabilityBoundingSet= --property=ProtectSystem=strict \
+    --property=ReadWritePaths="$state" --property=ProtectHome=yes --property=PrivateTmp=yes \
+    /usr/bin/python3 -B /usr/lib/volparossa-mail-owner/initialize-owner.py "$@"
