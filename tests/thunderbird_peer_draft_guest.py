@@ -270,7 +270,15 @@ def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
     if open_with_pointer:
         screen.click(*driver.chrome(CENTER, toolbar))
     else:
-        driver.chrome("document.querySelector(arguments[0]).click()", toolbar)
+        driver.chrome("""
+            const {ExtensionParent} = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+            const extension = ExtensionParent.GlobalManager.getExtension(arguments[0]);
+            const tabmail = document.getElementById("tabmail");
+            const tab = extension.tabManager.getWrapper(tabmail.currentTabInfo).id;
+            const url = new URL(extension.getURL("draft.html"));
+            url.searchParams.set("tab", tab);
+            tabmail.openTab("contentTab", {url: url.href});
+        """, ADDON)
     wait_for(
         lambda: driver.chrome(
             "return document.getElementById('tabmail')?.currentTabInfo?.browser?"
@@ -278,7 +286,15 @@ def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
         )
     )
     assert driver.page("return document.title") == "Send to a paired contact"
-    wait_for(lambda: driver.page('return document.querySelector("#status").textContent') == after)
+    def status():
+        return driver.page('return document.getElementById("status").textContent')
+
+    try:
+        wait_for(lambda: status() == after)
+    except TimeoutError:
+        if not open_with_pointer:
+            print("Synthetic review state:", status(), flush=True)
+        raise
     assert driver.page('return !document.querySelector("#send").disabled') == send_enabled
     assert recipient in driver.page('return document.querySelector("#to").textContent')
     assert driver.page('return document.querySelector("#subject").textContent') == subject

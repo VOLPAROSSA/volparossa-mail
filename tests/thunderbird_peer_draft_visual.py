@@ -125,7 +125,7 @@ def browser(work: Path, bundle: Path, node: Path, theme: str, version: str, outp
     subprocess.run(["python3", "-B", bundle / "scripts/peer_draft_install.py", "register", "--node", node],
                    env=env, stdout=subprocess.DEVNULL, check=True, timeout=10)
     dark = theme == "dark"
-    prefs = PREFERENCES | {"ui.systemUsesDarkTheme": int(dark),
+    prefs = PREFERENCES | {"ui.systemUsesDarkTheme": int(dark), "mailnews.mark_message_read.auto": False,
                            "layout.css.prefers-color-scheme.content-override": int(not dark),
                            "layout.css.devPixelsPerPx": "1.0"}
     (profile / "user.js").write_text("".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n"
