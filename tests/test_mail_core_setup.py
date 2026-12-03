@@ -204,6 +204,21 @@ class SharedCoreSetup(unittest.TestCase):
         self.assertEqual(result.reason, "config_already_exists")
         self.assertEqual(selection.config.read_bytes(), b"previous owner configuration")
 
+    def test_attachment_refuses_a_record_larger_than_pairing_can_read(self) -> None:
+        private = self.root
+        for _ in range(10):
+            private /= "é" * 100
+            private.mkdir(mode=0o700)
+        identity, passphrase = private / "identity.key", private / "passphrase"
+        for path in (identity, passphrase):
+            path.write_bytes(b"synthetic owner-private fixture")
+            path.chmod(0o600)
+        selection = setup.MailCoreConfig(self.root / "core.json", identity, passphrase)
+        with self.probe_fixture():
+            result = setup.attach(selection)
+        self.assertEqual(result.reason, "mail_config_too_large")
+        self.assertFalse(selection.config.exists())
+
     def test_unsafe_credential_and_config_links_are_refused(self) -> None:
         selection = self.selection()
         selection.identity.chmod(0o644)

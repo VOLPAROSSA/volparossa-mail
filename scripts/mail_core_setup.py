@@ -175,6 +175,9 @@ class MailCoreConfig:
     passphrase: Path
 
 
+MAX_PAIRING_CONFIG_BYTES = 8192
+
+
 def attach(selection: MailCoreConfig) -> CoreReport:
     report = probe()
     if report.state != CoreState.CONNECTED:
@@ -189,8 +192,10 @@ def attach(selection: MailCoreConfig) -> CoreReport:
         raw = json.dumps({"executable": str(CORE), "socket": str(SOCKET),
                           "identity": str(selection.identity), "passphrase": str(selection.passphrase)},
                          sort_keys=True).encode("ascii")
+        if len(raw) > MAX_PAIRING_CONFIG_BYTES:
+            raise CoreSetupError(CoreState.SETUP_NEEDED, "mail_config_too_large")
         if os.path.lexists(destination):
-            if read_owner_file(destination, 8192, private=True) != raw:
+            if read_owner_file(destination, MAX_PAIRING_CONFIG_BYTES, private=True) != raw:
                 raise CoreSetupError(CoreState.SETUP_NEEDED, "config_already_exists")
         else:
             write_record(destination, raw, replace=False)
