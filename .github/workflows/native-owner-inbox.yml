@@ -17,6 +17,7 @@ on:
       - 'extensions/volparossa-peer-draft/**'
       - 'scripts/peer_draft_install.py'
       - 'scripts/mail_update.py'
+      - 'scripts/mail_managed_install.py'
       - 'tests/thunderbird_peer_draft_guest.py'
       - 'tests/thunderbird_composed_draft.py'
       - 'tests/update/mail_feed_fixture.py'
@@ -129,7 +130,8 @@ jobs:
           sha=$(sha256sum "$archive" | cut -d' ' -f1)
           offline=(sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs)
           "${offline[@]}" "$UPDATE_PYTHON" -I -B tests/update/mail_feed_fixture.py \
-            --bundle "$archive" --output "$authority" --source-revision "$revision" --core-revision "$PAIRED_CORE_REVISION"
+            --bundle "$archive" --output "$authority" --source-revision "$revision" \
+            --core-revision "$PAIRED_CORE_REVISION" --authorize-managed
           prepared=$("${offline[@]}" "$UPDATE_PYTHON" -I -B scripts/mail_update.py \
             --trusted-root "$authority/root.json" --feed "$authority/feed" --state "$state" \
             --core-revision "$PAIRED_CORE_REVISION" --min-sequence 1 --prepare-package)
@@ -147,6 +149,31 @@ jobs:
           jq -e --arg xpi "$xpi_sha" '.policy_installed_exact_xpi and .higher_version_recovery_preserved_draft
             and .policy_installed_xpi_sha256 == $xpi' build/managed-upgrade.json
 
+      - name: Install locked Signal runtime dependencies
+        run: |
+          npm ci --prefix build/paired-mail-linux/integration/signal-mail --ignore-scripts --no-audit --no-fund
+          (
+            cd build/paired-mail-linux
+            echo 'e24a9e4c701686327d602944de2fc383bccf1b93c371661dd5998f97d8aed7d4  integration/signal-mail/node_modules/@signalapp/libsignal-client/prebuilds/linux-x64/@signalapp+libsignal-client.node' | sha256sum --check
+          )
+
+      - name: Select the signed update while preserving the original Thunderbird profile
+        env:
+          UPDATE_PYTHON: ${{ steps.update-runtime.outputs.python }}
+        run: |
+          python3 -B tests/peer_mail_namespace.py --compose-review \
+            --bundle-root build/paired-mail-linux --node "$(command -v node)" \
+            --upgrade-from build/previous-paired-mail \
+            --managed-feed "$RUNNER_TEMP/managed-mail-feed" --update-python "$UPDATE_PYTHON" \
+            --managed-core-revision "$PAIRED_CORE_REVISION" \
+            --thunderbird-archive build/thunderbird.tar.xz --xvfb /usr/bin/Xvfb \
+            > build/managed-select.json
+          jq -es '.[0].managed_protocol == 1 and .[0].sha256 == .[1].release_sha256
+            and .[0].xpi_sha256 == .[1].policy_installed_xpi_sha256
+            and .[1].running_profile_refused and .[1].stable_policy_installed_selected_xpi
+            and .[1].preserved_draft_and_previous_package' \
+            build/managed-update-stage.json build/managed-select.json
+
       - name: Keep the native draft review receipt
         if: ${{ !cancelled() && hashFiles('build/compose-review.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -156,6 +183,7 @@ jobs:
             build/compose-review.json
             build/managed-upgrade.json
             build/managed-update-stage.json
+            build/managed-select.json
             build/volparossa-paired-mail-linux.tar.gz.sha256
           if-no-files-found: error
           retention-days: 14
@@ -201,14 +229,6 @@ jobs:
           cargo +1.89.0 build --locked --offline -p volparossa --bin volparossa --example mailbox-provider-pair
           mkdir "$RUNNER_TEMP/mail-core-pair"
           install -m 0555 target/debug/volparossa target/debug/examples/mailbox-provider-pair "$RUNNER_TEMP/mail-core-pair/"
-
-      - name: Install locked Signal runtime dependencies
-        run: |
-          npm ci --prefix build/paired-mail-linux/integration/signal-mail --ignore-scripts --no-audit --no-fund
-          (
-            cd build/paired-mail-linux
-            echo 'e24a9e4c701686327d602944de2fc383bccf1b93c371661dd5998f97d8aed7d4  integration/signal-mail/node_modules/@signalapp/libsignal-client/prebuilds/linux-x64/@signalapp+libsignal-client.node' | sha256sum --check
-          )
 
       - name: Deliver a complete Signal-encrypted message to an offline owner
         run: |

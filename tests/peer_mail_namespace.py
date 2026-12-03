@@ -96,10 +96,17 @@ def run(args):
                 recovery = tmp / "synthetic-recovery.xpi"
                 recovery_fixture(previous / xpi.name, xpi, recovery)
                 mounts.append((recovery, "/opt/synthetic-recovery.xpi"))
+        if args.managed_feed:
+            python = args.update_python.absolute()
+            interpreter = python.resolve(strict=True).parents[1]
+            venv = python.parent.parent
+            assert (venv / "pyvenv.cfg").is_file() and (interpreter / "lib").is_dir()
+            mounts.extend(((interpreter, str(interpreter)), (venv, str(venv)),
+                           (args.managed_feed.resolve(strict=True), "/opt/managed-mail-feed")))
         guest = "thunderbird_peer_draft_guest.py" if draft else "peer_mail_guest.py"
         for source, dest in mounts:
             cmd.extend(("--ro-bind", str(source), dest))
-        if args.managed_upgrade:
+        if args.managed_upgrade or args.managed_feed:
             policy = tmp / "thunderbird/distribution"
             policy.mkdir(mode=0o700, exist_ok=True)
             assert not policy.is_symlink() and not (policy / "policies.json").exists()
@@ -114,6 +121,8 @@ def run(args):
                 cmd.append("--upgrade")
             if args.managed_upgrade:
                 cmd.append("--managed-upgrade")
+            if args.managed_feed:
+                cmd.extend(("--managed-selector-python", str(python), "--managed-core-revision", args.managed_core_revision))
         elif args.compose:
             cmd.append("--compose")
         timeout = 150 if args.upgrade_from else 100 if args.compose_review else 360 if args.compose else 300
@@ -126,6 +135,10 @@ def run(args):
             if args.managed_upgrade:
                 assert receipt["policy_installed_exact_xpi"] is True
                 assert receipt["higher_version_recovery_preserved_draft"] is True
+            elif args.managed_feed:
+                assert receipt["running_profile_refused"] is True
+                assert receipt["stable_policy_installed_selected_xpi"] is True
+                assert receipt["preserved_draft_and_previous_package"] is True
             elif args.upgrade_from:
                 assert receipt["upgrade_and_rollback_preserved_draft"] is True
             return receipt
@@ -154,6 +167,9 @@ if __name__ == "__main__":
     parser.add_argument("--bundle-root", type=Path, help="unpacked Linux bundle with locked npm dependencies")
     parser.add_argument("--upgrade-from", type=Path, help="unpacked released Linux bundle used by the compose review")
     parser.add_argument("--managed-upgrade", action="store_true", help="use Thunderbird's local ExtensionSettings policy")
+    parser.add_argument("--managed-feed", type=Path, help="verify and select the signed update inside the Thunderbird guest")
+    parser.add_argument("--update-python", type=Path, help="runner-local Python with verified update dependencies")
+    parser.add_argument("--managed-core-revision", help="enrolled Core source revision for the signed guest trial")
     for name in ("node", "thunderbird-archive", "xvfb"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--stalwart", type=Path)
@@ -165,4 +181,7 @@ if __name__ == "__main__":
         parser.error("--upgrade-from requires --compose-review and --bundle-root")
     if args.managed_upgrade and not args.upgrade_from:
         parser.error("--managed-upgrade requires --upgrade-from")
+    if args.managed_feed or args.update_python or args.managed_core_revision:
+        if not (args.managed_feed and args.update_python and args.managed_core_revision and args.upgrade_from) or args.managed_upgrade:
+            parser.error("the managed selector requires the feed, Python, Core revision and original package")
     print(json.dumps(run(args), sort_keys=True))
