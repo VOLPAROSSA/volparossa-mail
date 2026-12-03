@@ -179,7 +179,9 @@ test("ordinary permission expires and applies to one send from the same composer
   const state = background(null, {preferred: true});
   await state.grant();
   assert.equal((await state.send()).cancel, true);
+  state.advance(40_000);
   assert.equal(await state.allowOrdinary(state.lastReview()), true);
+  state.advance(25_000);
   assert.equal((await state.send(envelope, 9)).cancel, true);
   assert.equal(await state.send(), undefined);
   assert.equal((await state.send()).cancel, true);

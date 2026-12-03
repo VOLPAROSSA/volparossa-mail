@@ -49,6 +49,8 @@ class ManagedFixture:
         self.before = (self.current / installer.XPI_NAME).read_bytes()
         self.after = (self.prepared / installer.XPI_NAME).read_bytes()
         self.addon_version = installer.check_update_xpi(self.after)
+        prefix, patch_version = self.addon_version.rsplit(".", 1)
+        self.next_addon_version = f"{prefix}.{int(patch_version) + 1}"
         self.xpi_sha256 = hashlib.sha256(self.after).hexdigest()
         self.policy.write_text(json.dumps({"policies": {"ExtensionSettings": {installer.ADDON_ID: {
             "installation_mode": "normal_installed",
@@ -71,7 +73,9 @@ class ManagedFixture:
             self.root, self.archive, self.prepared, self.release,
         )
 
-    def candidate(self, version):
+    def candidate(self, version=None):
+        if version is None:
+            version = self.next_addon_version
         xpi = self.archive.parent / f"candidate-{version}.xpi"
         with zipfile.ZipFile(self.prepared / installer.XPI_NAME) as source, zipfile.ZipFile(xpi, "x") as output:
             for entry in source.infolist():
@@ -255,7 +259,7 @@ with open(sys.argv[1], "w") as lock:
     def test_only_a_health_checked_release_can_advance_normally(self):
         site = self.fixture
         site.activate()
-        offered = site.candidate("0.1.8")
+        offered = site.candidate()
         with self.assertRaisesRegex(ValueError, "has not passed its health check"):
             site.select(offered, 3)
         site.record_health("failed")
@@ -270,7 +274,7 @@ with open(sys.argv[1], "w") as lock:
     def test_recovery_is_scoped_to_the_failed_release_and_can_be_retried(self):
         site = self.fixture
         site.activate()
-        repair = site.candidate("0.1.8")
+        repair = site.candidate()
         previous = site.release["sha256"]
         with self.assertRaisesRegex(ValueError, "has no failed health check"):
             site.select(repair, 3, recovery_for=previous)
@@ -308,8 +312,8 @@ with open(sys.argv[1], "w") as lock:
         active_xpi = site.current / installer.XPI_NAME
         active_xpi.unlink()
         active_xpi.write_bytes(b"corrupt selected add-on")
-        release = site.select(site.candidate("0.1.8"), 3, recovery_for=previous)
-        self.assertEqual(installer.check_update_xpi(active_xpi.read_bytes()), "0.1.8")
+        release = site.select(site.candidate(), 3, recovery_for=previous)
+        self.assertEqual(installer.check_update_xpi(active_xpi.read_bytes()), site.next_addon_version)
         failed = site.root / ("previous-for-" + release["sha256"]) / "package" / installer.XPI_NAME
         self.assertEqual(failed.read_bytes(), b"corrupt selected add-on")
 

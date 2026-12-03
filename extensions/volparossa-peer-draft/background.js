@@ -167,7 +167,7 @@ browser.runtime.onMessage.addListener((request, sender) => {
   if (request.allowOrdinary && review.ordinary) {
     const {tabId, envelopeKey} = review.ordinary;
     if (ordinaryOnce.size >= reviewLimit) ordinaryOnce.delete(ordinaryOnce.keys().next().value);
-    ordinaryOnce.set(tabId, {envelopeKey, expiresAt: review.expiresAt});
+    ordinaryOnce.set(tabId, {envelopeKey, expiresAt: Date.now() + reviewLifetime});
     reviews.delete(key);
     return Promise.resolve(true);
   }
