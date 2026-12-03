@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 const status = document.getElementById("status");
 const send = document.getElementById("send");
+const reviewPage = new URL(location.href);
+const compose = reviewPage.searchParams.get("compose");
 const maxStoredBytes = 4 * 1024 * 1024 + 65536;
 const host = "org.volparossa.peer_mail";
 const refusals = new Map([
@@ -11,7 +13,7 @@ const refusals = new Map([
 let message;
 
 async function showDraft() {
-  const review = new URL(location.href).searchParams.get("review");
+  const review = reviewPage.searchParams.get("review");
   if (!review) return;
   const selected = await browser.runtime.sendMessage({review}).catch(() => null);
   if (!Number.isSafeInteger(selected?.id) || typeof selected.folderId !== "string") return;
@@ -35,6 +37,7 @@ async function showDraft() {
   document.getElementById("to").textContent = recipients[0];
   document.getElementById("subject").textContent = draft.subject || "(No subject)";
   document.getElementById("details").hidden = false;
+  if (compose === "saved") document.getElementById("saved-version").hidden = false;
   status.textContent = "Checking the paired address for this saved draft…";
   const encoded = base64(new Uint8Array(await file.arrayBuffer()));
   const reply = await browser.runtime.sendNativeMessage(host,
@@ -84,7 +87,13 @@ send.addEventListener("click", async () => {
   send.disabled = false;
 });
 
-status.textContent = "Select one saved draft in the Drafts folder under Local Folders.";
+if (compose === "permission") {
+  status.textContent = "Allow compose access from the toolbar to review a saved draft here. You can also use the paired Mail toolbar in Local Folders.";
+} else if (compose === "saved") {
+  status.textContent = "Save this message in Local Folders → Drafts, then reopen the review from the compose toolbar.";
+} else {
+  status.textContent = "Select one saved draft in the Drafts folder under Local Folders.";
+}
 showDraft().catch(() => {
   status.textContent = "Could not check the selected draft. Check the local mail service and reopen this draft.";
 });

@@ -9,6 +9,9 @@ from thunderbird_import_ui import wait_for
 
 SMTP_SUBJECT = "Ordinary Thunderbird delivery"
 SMTP_BODY = "Ordinary mail from the existing Thunderbird account."
+COMPOSE_WINDOW = 'const w=Services.wm.getMostRecentWindow("msgcompose"); '
+COMPOSE_REVIEW_WAIT = "Save this message in Local Folders → Drafts, then reopen the review from the compose toolbar."
+SAVED_VERSION = "This review uses the saved version. Save any newer edits before sending."
 
 COMPOSE = """
 const {MailServices} = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
@@ -97,10 +100,43 @@ def send_in_composer(driver, screen, addon, port, recipient):
     wait_for(lambda: driver.chrome('return !Services.wm.getMostRecentWindow("msgcompose")'), 30)
 
 
+def click_compose_review(driver, screen):
+    driver.chrome(COMPOSE_WINDOW + "w?.focus();")
+    coords = wait_for(lambda: driver.chrome(COMPOSE_WINDOW + """
+        const button=w?.document.querySelector('[id$="-composeAction-toolbarbutton"]');
+        if (!button || button.disabled) return null;
+        const r=button.getBoundingClientRect();
+        return r.width && [(w.mozInnerScreenX+r.x+r.width/2)*w.devicePixelRatio,
+                           (w.mozInnerScreenY+r.y+r.height/2)*w.devicePixelRatio];
+    """))
+    screen.click(*coords)
+
+
+def wait_compose_review(driver):
+    wait_for(lambda: driver.chrome("""
+        const uri=document.getElementById("tabmail")?.currentTabInfo?.browser?.currentURI.spec;
+        return uri?.startsWith("moz-extension:") && new URL(uri).searchParams.get("compose")==="saved";
+    """))
+
+
+def allow_compose_review(driver, screen):
+    click_compose_review(driver, screen)
+    wait_for(lambda: driver.chrome("""
+        const n=document.getElementById("addon-webext-permissions-notification");
+        return n?.getBoundingClientRect().width>0 && n.getAttribute("buttonlabel")==="Allow";
+    """))
+    screen.click(949, 171)
+    wait_compose_review(driver)
+    wait_for(lambda: driver.page('return document.getElementById("status").textContent') == COMPOSE_REVIEW_WAIT)
+    assert driver.page('return document.getElementById("send").disabled')
+    driver.chrome('const t=document.getElementById("tabmail"); t.closeTab(t.currentTabInfo);')
+    driver.chrome(COMPOSE_WINDOW + "w.focus();")
+
+
 def save_in_composer(driver, screen, attachment):
     uri = driver.chrome(COMPOSE, str(attachment))
-    compose = 'const w=Services.wm.getMostRecentWindow("msgcompose"); '
-    coords = wait_for(lambda: driver.chrome(compose + """
+    allow_compose_review(driver, screen)
+    coords = wait_for(lambda: driver.chrome(COMPOSE_WINDOW + """
         const field=w?.document.getElementById("msgSubject");
         if (field?.value!=="Private peer acceptanc") return null;
         const r=field.getBoundingClientRect();
@@ -110,15 +146,23 @@ def save_in_composer(driver, screen, attachment):
     screen.click(*coords)
     screen.press("End")
     screen.press("e")
-    wait_for(lambda: driver.chrome(compose + 'return w?.document.getElementById("msgSubject").value==="Private peer acceptance"'))
+    wait_for(lambda: driver.chrome(COMPOSE_WINDOW + 'return w?.document.getElementById("msgSubject").value==="Private peer acceptance"'))
     screen.key("Control_L", True)
     screen.press("s")
     screen.key("Control_L", False)
     wait_for(lambda: driver.chrome(FOLDER + 'return folder.getTotalMessages(false)===1'), 20)
+    click_compose_review(driver, screen)
+    wait_compose_review(driver)
+    wait_for(lambda: driver.page('return document.getElementById("subject").textContent') == "Private peer acceptance")
+    wait_for(lambda: driver.page('return !document.getElementById("send").disabled'))
+    assert driver.page('return !document.getElementById("saved-version").hidden && '
+                       'document.getElementById("saved-version").textContent===arguments[0]', SAVED_VERSION)
+    driver.chrome('const t=document.getElementById("tabmail"); t.closeTab(t.currentTabInfo);')
+    driver.chrome(COMPOSE_WINDOW + "w.focus();")
     screen.key("Control_L", True)
     screen.press("w")
     screen.key("Control_L", False)
-    wait_for(lambda: driver.chrome(compose + 'return !w'))
+    wait_for(lambda: driver.chrome(COMPOSE_WINDOW + 'return !w'))
     encoded = driver.chrome(FOLDER + """
       const {MsgHdrProcessor} = ChromeUtils.importESModule("resource:///modules/ExtensionMessages.sys.mjs");
       const [header] = [...folder.messages];

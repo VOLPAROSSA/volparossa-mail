@@ -10,20 +10,37 @@ const folder = {id: "local-drafts", accountId: "local", specialUse: ["drafts"]};
 const draft = {id: 41, folder, headerMessageId: "selected@example.test", author: "owner@example.test",
   recipients: ["peer@example.test"], ccList: [], bccList: [], subject: "Selected draft"};
 
-function background(initial) {
-  let click, receive, tick = 0, selection = initial, serial = 0;
+function background(initial, {allowCompose = true} = {}) {
+  let click, clickCompose, receive, save, close, revoke, tick = 0, selection = initial, serial = 0;
   const calls = [];
+  const compose = {onAfterSave: {
+    addListener: listener => { save = listener; },
+    removeListener: listener => { if (save === listener) save = undefined; },
+  }};
   const api = {
     browserAction: {onClicked: {addListener: listener => { click = listener; }}},
+    composeAction: {onClicked: {addListener: listener => { clickCompose = listener; }}},
+    permissions: {
+      request: async ({permissions}) => {
+        assert.equal(permissions.join(","), "compose");
+        if (allowCompose) api.compose = compose;
+        return allowCompose;
+      },
+      onRemoved: {addListener: listener => { revoke = listener; }},
+    },
     mailTabs: {getSelectedMessages: async () => {
       calls.push("selection");
       return selection;
     }},
-    tabs: {create: async ({url}) => {
-      calls.push("open");
-      selection = {messages: [{...draft, id: 99}]};
-      return url;
-    }},
+    tabs: {
+      create: async ({url}) => {
+        calls.push("open");
+        selection = {messages: [{...draft, id: 99}]};
+        return url;
+      },
+      onRemoved: {addListener: listener => { close = listener; }},
+    },
+    windows: {getLastFocused: async () => ({id: 1}), update: async () => {}},
     runtime: {getURL: () => page, onMessage: {addListener: listener => { receive = listener; }}},
   };
   runInNewContext(source("background.js"), {
@@ -32,14 +49,21 @@ function background(initial) {
   return {
     calls,
     open: () => click({id: 7}),
+    compose: (id = 8) => clickCompose({id}),
+    save: (messages, options = {}, id = 8) => save?.({id}, {mode: "draft", messages, ...options}),
+    close,
+    revoke: () => {
+      delete api.compose;
+      revoke({permissions: ["compose"]});
+    },
     advance: milliseconds => { tick += milliseconds; },
     read: (url, sender = url) => receive({review: new URL(url).searchParams.get("review")}, {url: sender}),
   };
 }
 
-async function preview(background, url, current) {
+async function preview(background, url, current, accountType = "none") {
   const elements = new Map();
-  for (const id of ["status", "send", "from", "to", "subject", "details"]) {
+  for (const id of ["status", "send", "from", "to", "subject", "details", "saved-version"]) {
     elements.set(id, {disabled: true, hidden: true, textContent: "", addEventListener() {}});
   }
   const lookedUp = [];
@@ -53,7 +77,7 @@ async function preview(background, url, current) {
           return {status: "ready_for_private_delivery"};
         },
       },
-      accounts: {get: async () => ({type: "none"})},
+      accounts: {get: async () => ({type: accountType})},
       messages: {
         get: async id => { lookedUp.push(id); return current; },
         getRaw: async id => {
@@ -103,4 +127,52 @@ test("ambiguous, expired and changed selections cannot reach the native host", a
     assert.equal(refused.elements.get("send").disabled, true);
     assert.deepEqual(refused.reviewed, []);
   }
+});
+
+test("the compose action reviews the latest saved version from its own window", async () => {
+  const state = background(null);
+  assert.equal(new URL(await state.compose()).search, "?compose=saved");
+  state.save([{...draft, id: 99}], {}, 9);
+  assert.equal(new URL(await state.compose()).search, "?compose=saved");
+  state.save([{...draft, id: 99}]);
+  state.save([draft], {mode: "autoSave"});
+  const opened = await preview(state, await state.compose(), draft);
+  assert.deepEqual(opened.lookedUp, [draft.id]);
+  assert.equal(opened.elements.get("saved-version").hidden, false);
+  assert.equal(opened.elements.get("send").disabled, false);
+  assert.equal(opened.reviewed[0].operation, "review_selected_draft");
+});
+
+test("declined or revoked compose access cannot claim a draft", async () => {
+  const declined = background(null, {allowCompose: false});
+  declined.save([draft]);
+  const blocked = await preview(declined, await declined.compose(), draft);
+  assert.equal(blocked.elements.get("send").disabled, true);
+  assert.match(blocked.elements.get("status").textContent, /Allow compose access/);
+  assert.deepEqual(blocked.lookedUp, []);
+
+  const state = background({messages: [draft]});
+  const mailReview = await state.open();
+  await state.compose();
+  state.save([draft]);
+  const pending = await state.compose();
+  state.revoke();
+  assert.equal(await state.read(pending), undefined);
+  assert.equal((await state.read(mailReview)).id, draft.id);
+  assert.equal(new URL(await state.compose()).search, "?compose=saved");
+});
+
+test("remote, failed and closed compose drafts cannot reach native review", async () => {
+  const state = background(null);
+  await state.compose();
+  state.save([draft]);
+  const remote = await preview(state, await state.compose(), draft, "imap");
+  assert.equal(remote.elements.get("send").disabled, true);
+  assert.deepEqual(remote.reviewed, []);
+
+  state.save([], {error: "save failed"});
+  assert.equal(new URL(await state.compose()).search, "?compose=saved");
+  state.save([draft]);
+  state.close(8);
+  assert.equal(new URL(await state.compose()).search, "?compose=saved");
 });

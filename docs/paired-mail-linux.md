@@ -37,6 +37,14 @@ to paired contact** and review the addresses before choosing **Send privately**.
 The 0.1.2 add-on checks the pairing when you choose **Send privately**. From
 0.1.3, the local host checks the pairing during review and enables the action
 for a matching draft. Use the add-on and host from the same archive.
+
+From 0.1.5, you can open the same review while writing. Choose
+**Review saved draft privately** in the compose toolbar and allow the
+optional compose permission. With the window still open, save the message
+in **Local Folders → Drafts** and choose the action again. The review uses
+the version saved by Thunderbird. Save any newer edits before reopening
+the review. Ordinary **Send** still uses your Thunderbird account.
+
 The sender confirms custody from two providers. The recipient checks for new
 mail and opens the delivery in the ordinary Thunderbird Inbox. For an
 unconfirmed result, reopen the same draft and choose **Check private delivery**

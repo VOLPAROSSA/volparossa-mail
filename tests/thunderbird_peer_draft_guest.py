@@ -468,6 +468,7 @@ def trial(work, compose):
         "native_host_root": directory,
         "used_registered_node": True,
         "edited_and_saved_in_composer": compose,
+        "reviewed_saved_draft_from_compose_toolbar": compose,
         "filelink_refused_before_custody": compose,
         "unpaired_recipient_refused_in_review": compose,
         "retained_delivery_confirmed_without_a_duplicate": compose,

@@ -166,7 +166,8 @@ jobs:
             jq -e '.owner_registered_both_contacts and .receiver_picked_up_paired_invitation and .native_toolbar_and_send_clicked and .original_correspondence_bytes and .verified_import_acknowledgements == 2 and .receiver_inbox.message_body_displayed' "$receipt"
           done
           jq -e '
-            .edited_and_saved_in_composer and .filelink_refused_before_custody
+            .edited_and_saved_in_composer and .reviewed_saved_draft_from_compose_toolbar
+            and .filelink_refused_before_custody
             and .unpaired_recipient_refused_in_review
             and .retained_delivery_confirmed_without_a_duplicate
             and .oversize_encrypted_message_refused_before_custody
