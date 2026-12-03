@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import struct
 import subprocess
@@ -244,7 +245,10 @@ def sync_metadata(path: Path) -> None:
         os.fsync(fd)
 
 
-def stage_update(root: Path, feed: Path | PeerFeed, state: Path, core_revision: str, min_sequence: int) -> dict:
+def stage_update(
+    root: Path, feed: Path | PeerFeed, state: Path, core_revision: str, min_sequence: int,
+    *, prepare_package: bool = False,
+) -> dict:
     if not GIT_REVISION.fullmatch(core_revision) or min_sequence < 1:
         raise ReleaseError("locally enrolled Core revision and release sequence required")
     local_state = state.resolve()
@@ -268,12 +272,15 @@ def stage_update(root: Path, feed: Path | PeerFeed, state: Path, core_revision: 
             work = Path(work_dir)
             pin_bootstrap(state, work, state_fd, bootstrap)
             with update_feed(feed, work) as fetcher:
-                return verify_and_stage(fetcher, bootstrap, state, state_fd, work, core_revision, min_sequence)
+                return verify_and_stage(
+                    fetcher, bootstrap, state, state_fd, work, core_revision, min_sequence,
+                    prepare_package=prepare_package,
+                )
 
 
 def verify_and_stage(
     fetcher: FetcherInterface, bootstrap: bytes, state: Path, state_fd: int,
-    work: Path, core_revision: str, min_sequence: int,
+    work: Path, core_revision: str, min_sequence: int, *, prepare_package: bool,
 ) -> dict:
     metadata = state / "metadata"
     owner_directory(metadata)
@@ -301,12 +308,21 @@ def verify_and_stage(
             raise ReleaseError("paired Mail release is older or reused a sequence")
 
     package = state / f'{release["sha256"]}.tar.gz'
+    verified = package
     if updater.find_cached_target(target, str(package)) is None:
-        downloaded = work / "download.tar.gz"
-        updater.download_target(target, str(downloaded))
-        with downloaded.open("rb") as stream:
+        verified = work / "download.tar.gz"
+        updater.download_target(target, str(verified))
+
+    if prepare_package:
+        installer = runpy.run_path(str(Path(__file__).with_name("peer_draft_install.py").resolve()))
+        destination = state / "packages" / release["sha256"]
+        installer["prepare_verified_bundle"](verified, destination, release["sha256"], release["length"])
+        os.fsync(state_fd)
+
+    if verified != package:
+        with verified.open("rb") as stream:
             os.fsync(stream.fileno())
-        os.replace(downloaded, package)
+        os.replace(verified, package)
         os.fsync(state_fd)
 
     staged = work / receipt.name
@@ -333,6 +349,7 @@ def main() -> int:
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--core-revision", required=True)
     parser.add_argument("--min-sequence", required=True, type=int)
+    parser.add_argument("--prepare-package", action="store_true", help="prepare the verified files for activation")
     args = parser.parse_args()
     peer_args = (args.core_cli, args.control_socket, args.peer_cache, args.peer_min_revision)
     if args.peer_publisher is not None and any(value is None for value in peer_args):
@@ -345,12 +362,18 @@ def main() -> int:
             args.core_cli, args.control_socket, args.peer_cache, args.peer_publisher,
             args.peer_min_revision, args.reuse_peer_cache,
         )
-        stage = stage_update(args.trusted_root, feed, args.state, args.core_revision, args.min_sequence)
+        stage = stage_update(
+            args.trusted_root, feed, args.state, args.core_revision, args.min_sequence,
+            prepare_package=args.prepare_package,
+        )
     except (exceptions.RepositoryError, exceptions.DownloadError, OSError, ValueError,
             TypeError, KeyError, zipfile.BadZipFile) as exc:
         print(f"Mail update refused: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps({"state": "verified", **stage}, sort_keys=True))
+    result = {"state": "verified", **stage}
+    if args.prepare_package:
+        result.update(state="prepared", package=str(args.state / "packages" / stage["sha256"]))
+    print(json.dumps(result, sort_keys=True))
     return 0
 
 

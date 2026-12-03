@@ -89,8 +89,8 @@ state, Node binding and unrelated host registration were preserved.
 ## Verified update staging in development
 
 The staging tool reads a TUF repository already retrieved into a local
-directory. It verifies the package for the Linux x86-64 paired Mail alpha
-without opening the archive. Keep the separately provisioned trusted root
+directory. It verifies the package for the Linux x86-64 paired Mail alpha.
+Keep the separately provisioned trusted root
 outside the retrieved feed. The feed contains TUF `metadata/` and `targets/`
 directories. The signed target
 `volparossa-paired-mail-linux-x86_64-alpha.tar.gz` carries a release sequence,
@@ -110,6 +110,12 @@ python -I -B scripts/mail_update.py \
 
 The package and its receipt are written to the owner-only state directory.
 Keep that directory to preserve the trusted metadata and release sequence.
+With `--prepare-package`, the same command validates the verified archive's
+file layout and the Thunderbird add-on's identity and permissions. It returns
+the prepared directory under `packages/` in the update state, with filenames
+and executable permissions set by the installed updater. Use the successful
+staging receipt to identify the prepared package. Activation remains a
+separate step using the upgrade procedure above.
 
 The peer intake path asks a compatible Core client to retrieve the
 `volparossa-mail-linux-x86_64-alpha-update` publication. It takes an explicit
