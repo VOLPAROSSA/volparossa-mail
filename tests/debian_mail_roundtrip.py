@@ -47,9 +47,9 @@ return MailServices.accounts.allIdentities.filter(identity =>
 
 @contextmanager
 def client(selection, log):
-    command = [selection.binary, "--no-remote", "--profile", selection.profile,
-               "--marionette", "--remote-allow-system-access"]
-    with subprocess.Popen(command, env=selection.environment(), stdin=subprocess.DEVNULL,
+    command = [selection.binary, "--no-remote", "--profile", selection.profile, "--marionette"]
+    environment = selection.environment() | {"MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1"}
+    with subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL,
                           stdout=log, stderr=subprocess.STDOUT, start_new_session=True) as process:
         try:
             wait_for(lambda: port_open(2828) or process.poll() is not None, 45)
