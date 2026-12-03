@@ -115,16 +115,16 @@ def observe_return(driver, screen, work):
             }
         },true);
     """, ADDON)
-    print(json.dumps(toolbar_state(driver, "before-maximize"), sort_keys=True), file=sys.stderr, flush=True)
-    driver.chrome("window.maximize();")
-    wait_for(lambda: driver.chrome("return window.windowState===window.STATE_MAXIMIZED && innerWidth>=1200"))
-    print(json.dumps(toolbar_state(driver, "after-maximize"), sort_keys=True), file=sys.stderr, flush=True)
+    print(json.dumps(toolbar_state(driver, "before-review"), sort_keys=True), file=sys.stderr, flush=True)
     try:
         review(driver, screen, uri, "Unpaired review", "unpaired-draft@example.test",
                after=UNPAIRED_REVIEW, recipient=address, send_enabled=False)
     except TimeoutError:
         print(json.dumps(toolbar_state(driver, "after-click"), sort_keys=True), file=sys.stderr, flush=True)
         raise
+    state = toolbar_state(driver, "review-opened")
+    print(json.dumps(state, sort_keys=True), file=sys.stderr, flush=True)
+    assert state["clicks"] == 1 and state["normalWindows"] == 1 and state["reviewOpen"]
     return {}
 
 
