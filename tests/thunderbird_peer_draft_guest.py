@@ -561,7 +561,8 @@ def managed_selection(work, update_python, core_revision):
             b"Mail update refused: the managed Thunderbird profile is still open",
         }, "managed selection must refuse the running native Thunderbird profile"
         assert installed.read_bytes() == before_xpi
-    selected = subprocess.run(update, capture_output=True, check=True, timeout=35)
+    selected = subprocess.run(update, capture_output=True, timeout=35)
+    assert selected.returncode == 0, selected.stderr.decode(errors="replace").strip()[-1500:]
     release = json.loads(selected.stdout)
     assert release["state"] == "selected" and release["package"] == str(current)
     assert release["managed_protocol"] == 1 and release["core_revision"] == core_revision
