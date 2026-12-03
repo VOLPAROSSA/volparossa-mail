@@ -20,6 +20,11 @@ new mail after reconnection. Thunderbird opens them in its ordinary Inbox.
 [Configure the receiver](integration/peer-mail/README.md) ·
 [Read the Thunderbird delivery results](docs/evidence/README.md)
 
+For the Debian 13 amd64 development candidate, get the standalone archive from
+the [installation guide](docs/shared-core-linux.md). It installs Mail with the
+shared Core or reuses a compatible installation. Open **VOLPAROSSA Mail** from
+the desktop app menu and configure your email account in Thunderbird.
+
 **Development integration, not a finished mail client.** No production account, mail
 server, DNS record or network participation is activated by this repository.
 
