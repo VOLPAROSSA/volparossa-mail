@@ -69,7 +69,7 @@ jobs:
         run: |
           sudo apt-get -c "$ARCHIVE_CONFIG" install -y --no-install-recommends bubblewrap xvfb x11-utils x11-xkb-utils \
             dbus-x11 fonts-dejavu-core libgtk-3-0 libasound2 libdbus-glib-1-2 libxtst6 \
-            libnss3-tools openssl clang libclang-dev pkg-config cmake gcc g++ make libssl-dev protobuf-compiler
+            libnss3-tools openssl openbox clang libclang-dev pkg-config cmake gcc g++ make libssl-dev protobuf-compiler
           bwrap --unshare-user --unshare-pid --unshare-net --cap-drop ALL --ro-bind / / \
             --proc /proc --dev /dev -- /usr/bin/true
           mkdir -p build/display
@@ -166,7 +166,8 @@ jobs:
             jq -e '.owner_registered_both_contacts and .receiver_picked_up_paired_invitation and .native_toolbar_and_send_clicked and .original_correspondence_bytes and .verified_import_acknowledgements == 2 and .receiver_inbox.message_body_displayed' "$receipt"
           done
           jq -e '
-            .edited_and_saved_in_composer and .filelink_refused_before_custody
+            .edited_and_saved_in_composer and .reviewed_saved_draft_from_compose_toolbar
+            and .filelink_refused_before_custody
             and .unpaired_recipient_refused_in_review
             and .retained_delivery_confirmed_without_a_duplicate
             and .oversize_encrypted_message_refused_before_custody

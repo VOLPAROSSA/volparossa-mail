@@ -5,10 +5,14 @@ from email import policy
 from email.parser import BytesParser
 import re
 
-from thunderbird_import_ui import wait_for
+from thunderbird_import_ui import CENTER, wait_for
 
 SMTP_SUBJECT = "Ordinary Thunderbird delivery"
 SMTP_BODY = "Ordinary mail from the existing Thunderbird account."
+COMPOSE_WINDOW = 'const w=Services.wm.getMostRecentWindow("msgcompose"); '
+REVIEW_WINDOW = 'const review=Services.wm.getMostRecentWindow("mail:3pane"); '
+COMPOSE_REVIEW_WAIT = "Save this message in Local Folders → Drafts, then reopen the review from the compose toolbar."
+SAVED_VERSION = "To include newer edits, save the draft and choose Review privately again from the compose toolbar."
 
 COMPOSE = """
 const {MailServices} = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
@@ -97,10 +101,66 @@ def send_in_composer(driver, screen, addon, port, recipient):
     wait_for(lambda: driver.chrome('return !Services.wm.getMostRecentWindow("msgcompose")'), 30)
 
 
+def click_compose_review(driver, screen):
+    driver.chrome(COMPOSE_WINDOW + "w?.focus();")
+    coords = wait_for(lambda: driver.chrome(COMPOSE_WINDOW + """
+        const button=w?.document.querySelector('[id$="-composeAction-toolbarbutton"]');
+        if (!button || button.disabled) return null;
+        const r=button.getBoundingClientRect();
+        return r.width && [(w.mozInnerScreenX+r.x+r.width/2)*w.devicePixelRatio,
+                           (w.mozInnerScreenY+r.y+r.height/2)*w.devicePixelRatio];
+    """))
+    screen.click(*coords)
+
+
+def wait_compose_review(driver, mode="saved"):
+    wait_for(lambda: driver.chrome(REVIEW_WINDOW + """
+        const uri=review.document.getElementById("tabmail")?.currentTabInfo?.browser?.currentURI.spec;
+        return Services.focus.activeWindow===review && uri?.startsWith("moz-extension:")
+            && new URL(uri).searchParams.get("compose")===arguments[0];
+    """, mode))
+
+
+def compose_review_page(driver, code, *args):
+    return driver.chrome(REVIEW_WINDOW + """
+        const browser=review.document.getElementById("tabmail").currentTabInfo.browser;
+        return browser.browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+            .executeScript(arguments[0],arguments[1],{timeout:5000,newSandbox:true});
+    """, code, list(args))
+
+
+def close_compose_review(driver):
+    driver.chrome(REVIEW_WINDOW + COMPOSE_WINDOW + "review.close(); w.focus();")
+
+
+def allow_compose_review(driver, screen, observe_permission=None):
+    click_compose_review(driver, screen)
+    wait_compose_review(driver, "permission")
+    wait_for(lambda: compose_review_page(driver, 'return document.getElementById("send").textContent') == "Allow compose access")
+    if observe_permission:
+        observe_permission()
+    screen.click(*compose_review_page(driver, CENTER, "#send"))
+    allow = wait_for(lambda: driver.chrome(REVIEW_WINDOW + """
+        const n=review.document.getElementById("addon-webext-permissions-notification");
+        const button=n?.button || n?.querySelector(".popup-notification-primary-button");
+        const r=button?.getBoundingClientRect();
+        if (!r?.width || n.getAttribute("buttonlabel")!=="Allow") return null;
+        const s=button.screenX;
+        return Number.isFinite(s) && Number.isFinite(button.screenY)
+            ? [(s+r.width/2)*review.devicePixelRatio,(button.screenY+r.height/2)*review.devicePixelRatio]
+            : [(review.mozInnerScreenX+r.x+r.width/2)*review.devicePixelRatio,
+               (review.mozInnerScreenY+r.y+r.height/2)*review.devicePixelRatio];
+    """))
+    screen.click(*allow)
+    wait_for(lambda: compose_review_page(driver, 'return document.getElementById("status").textContent') == COMPOSE_REVIEW_WAIT)
+    assert compose_review_page(driver, 'return document.getElementById("send").hidden')
+    close_compose_review(driver)
+
+
 def save_in_composer(driver, screen, attachment):
     uri = driver.chrome(COMPOSE, str(attachment))
-    compose = 'const w=Services.wm.getMostRecentWindow("msgcompose"); '
-    coords = wait_for(lambda: driver.chrome(compose + """
+    allow_compose_review(driver, screen)
+    coords = wait_for(lambda: driver.chrome(COMPOSE_WINDOW + """
         const field=w?.document.getElementById("msgSubject");
         if (field?.value!=="Private peer acceptanc") return null;
         const r=field.getBoundingClientRect();
@@ -110,15 +170,22 @@ def save_in_composer(driver, screen, attachment):
     screen.click(*coords)
     screen.press("End")
     screen.press("e")
-    wait_for(lambda: driver.chrome(compose + 'return w?.document.getElementById("msgSubject").value==="Private peer acceptance"'))
+    wait_for(lambda: driver.chrome(COMPOSE_WINDOW + 'return w?.document.getElementById("msgSubject").value==="Private peer acceptance"'))
     screen.key("Control_L", True)
     screen.press("s")
     screen.key("Control_L", False)
     wait_for(lambda: driver.chrome(FOLDER + 'return folder.getTotalMessages(false)===1'), 20)
+    click_compose_review(driver, screen)
+    wait_compose_review(driver)
+    wait_for(lambda: compose_review_page(driver, 'return document.getElementById("subject").textContent') == "Private peer acceptance")
+    wait_for(lambda: compose_review_page(driver, 'return !document.getElementById("send").disabled'))
+    assert compose_review_page(driver, 'return !document.getElementById("saved-version").hidden && '
+                               'document.getElementById("saved-version").textContent===arguments[0]', SAVED_VERSION)
+    close_compose_review(driver)
     screen.key("Control_L", True)
     screen.press("w")
     screen.key("Control_L", False)
-    wait_for(lambda: driver.chrome(compose + 'return !w'))
+    wait_for(lambda: driver.chrome(COMPOSE_WINDOW + 'return !w'))
     encoded = driver.chrome(FOLDER + """
       const {MsgHdrProcessor} = ChromeUtils.importESModule("resource:///modules/ExtensionMessages.sys.mjs");
       const [header] = [...folder.messages];

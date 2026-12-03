@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 const status = document.getElementById("status");
 const send = document.getElementById("send");
+const reviewPage = new URL(location.href);
+const compose = reviewPage.searchParams.get("compose");
 const maxStoredBytes = 4 * 1024 * 1024 + 65536;
 const host = "org.volparossa.peer_mail";
 const refusals = new Map([
@@ -11,7 +13,7 @@ const refusals = new Map([
 let message;
 
 async function showDraft() {
-  const review = new URL(location.href).searchParams.get("review");
+  const review = reviewPage.searchParams.get("review");
   if (!review) return;
   const selected = await browser.runtime.sendMessage({review}).catch(() => null);
   if (!Number.isSafeInteger(selected?.id) || typeof selected.folderId !== "string") return;
@@ -35,6 +37,7 @@ async function showDraft() {
   document.getElementById("to").textContent = recipients[0];
   document.getElementById("subject").textContent = draft.subject || "(No subject)";
   document.getElementById("details").hidden = false;
+  if (compose === "saved") document.getElementById("saved-version").hidden = false;
   status.textContent = "Checking the paired address for this saved draft…";
   const encoded = base64(new Uint8Array(await file.arrayBuffer()));
   const reply = await browser.runtime.sendNativeMessage(host,
@@ -60,7 +63,7 @@ function base64(bytes) {
   return btoa(parts.join(""));
 }
 
-send.addEventListener("click", async () => {
+async function sendDraft() {
   if (!message || send.disabled) return;
   send.disabled = true;
   status.textContent = "Requesting custody from both providers…";
@@ -82,9 +85,28 @@ send.addEventListener("click", async () => {
     status.textContent = "The local mail service did not confirm custody. Check the service and retry this draft.";
   }
   send.disabled = false;
-});
+}
 
-status.textContent = "Select one saved draft in the Drafts folder under Local Folders.";
-showDraft().catch(() => {
-  status.textContent = "Could not check the selected draft. Check the local mail service and reopen this draft.";
-});
+const savePrompt = "Save this message in Local Folders → Drafts, then reopen the review from the compose toolbar.";
+if (compose === "permission") {
+  status.textContent = "Allow compose access to review drafts from the compose toolbar.";
+  send.textContent = "Allow compose access";
+  send.disabled = false;
+  send.addEventListener("click", async () => {
+    send.disabled = true;
+    const granted = await browser.permissions.request({permissions: ["compose"]}).catch(() => false);
+    if (granted) {
+      status.textContent = savePrompt;
+      send.hidden = true;
+    } else {
+      status.textContent = "Compose access was declined. You can also review a draft from Local Folders.";
+      send.disabled = false;
+    }
+  });
+} else {
+  status.textContent = compose === "saved" ? savePrompt : "Select one saved draft in the Drafts folder under Local Folders.";
+  send.addEventListener("click", sendDraft);
+  showDraft().catch(() => {
+    status.textContent = "Could not check the selected draft. Check the local mail service and reopen this draft.";
+  });
+}

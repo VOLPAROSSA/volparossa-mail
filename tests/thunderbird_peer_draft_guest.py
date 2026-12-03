@@ -39,6 +39,10 @@ from thunderbird_owner_inbox import PANE
 from thunderbird_composed_draft import SMTP_BODY, SMTP_SUBJECT, save_in_composer, send_in_composer
 
 ADDON = "volparossa-peer-draft@volparossa.local"
+SENDER_PREFERENCES = PREFERENCES | {
+    "mailnews.mark_message_read.auto": False,
+    "mail.provider.suppress_dialog_on_startup": True,
+}
 PAIRED_REVIEW = "The recipient is paired. Send this saved version, including its attachments, into private custody."
 UNPAIRED_REVIEW = "This draft has no matching paired sender and recipient. You can choose ordinary mail in Thunderbird."
 RETAINED_REVIEW = "You already chose to send this saved draft privately. Check or resume the original delivery."
@@ -113,11 +117,24 @@ def launched(args):
         assert retire(child), "test process did not retire"
 
 
+def manager_active(manager):
+    assert manager.poll() is None
+    try:
+        status = subprocess.check_output(["xprop", "-root", "_NET_SUPPORTING_WM_CHECK"], timeout=3)
+    except subprocess.TimeoutExpired:
+        return False
+    return b"window id # 0x" in status
+
+
 @contextlib.contextmanager
-def sender_ui(profile):
+def sender_ui(profile, *, manage_windows=False):
     os.environ.update(HOME=str(profile.parent / "home"), XDG_RUNTIME_DIR=str(profile.parent / "runtime"))
-    with launched(["/opt/Xvfb", ":143", "-screen", "0", "1280x960x24", "-nolisten", "tcp"]):
+    with contextlib.ExitStack() as session:
+        session.enter_context(launched(["/opt/Xvfb", ":143", "-screen", "0", "1280x960x24", "-nolisten", "tcp"]))
         wait_for(lambda: Path("/tmp/.X11-unix/X143").exists())
+        if manage_windows:
+            manager = session.enter_context(launched(["/usr/bin/openbox", "--sm-disable"]))
+            wait_for(lambda: manager_active(manager))
         with launched(["dbus-run-session", "--", "/opt/thunderbird/thunderbird", "--no-remote",
                        "--profile", str(profile), "--marionette", "--remote-allow-system-access"]) as client:
             wait_for(lambda: port_open(2828), 30)
@@ -151,10 +168,6 @@ def click_draft(driver, screen, source, compose):
     assert Path(registered).with_suffix(".node").resolve(strict=True) == Path(NODE)
     assert shutil.which("node") != NODE
     assert driver.command("Addon:Install", path="/opt/peer-draft.xpi", temporary=False) == ADDON
-    if driver.chrome(
-        "return document.elementFromPoint(850,20)?.tagName.toLowerCase()==='account-hub-container'"
-    ):
-        screen.click(938, 206)
     if compose:
         uri, original = save_in_composer(driver, screen, source)
     else:
@@ -245,6 +258,8 @@ def close_review(driver):
 
 def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
            recipient="owner@volparossa.test", send_enabled=True):
+    hub_is_open = driver.chrome('return !!document.querySelector("account-hub-container")?.modal?.open')
+    assert not hub_is_open, "account setup blocks Mail toolbar"
     driver.chrome(PANE + "pane.displayFolder(arguments[0])", uri)
     coords = wait_for(
         lambda: driver.chrome(
@@ -401,9 +416,8 @@ def trial(work, compose):
         PATH=f"{runtime}:/usr/bin:/bin",
     )
     Path("/tmp/.X11-unix").mkdir(mode=0o1777, exist_ok=True)
-    prefs = PREFERENCES | {"mailnews.mark_message_read.auto": False}
     (profile / "user.js").write_text(
-        "".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items())
+        "".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in SENDER_PREFERENCES.items())
     )
     attachment = bytes.fromhex("000102030405feff")
     source = work / ("attachment.bin" if compose else "source.eml")
@@ -421,7 +435,7 @@ def trial(work, compose):
                 work / name,
             )
 
-        with sender_ui(profile) as (driver, screen):
+        with sender_ui(profile, manage_windows=compose) as (driver, screen):
             directory, original, message_id, uri = click_draft(driver, screen, source, compose)
             assert fetch("before-click")["messages_fetched"] == 0
             screen.click(*driver.page(CENTER, "#send"))
@@ -468,6 +482,7 @@ def trial(work, compose):
         "native_host_root": directory,
         "used_registered_node": True,
         "edited_and_saved_in_composer": compose,
+        "reviewed_saved_draft_from_compose_toolbar": compose,
         "filelink_refused_before_custody": compose,
         "unpaired_recipient_refused_in_review": compose,
         "retained_delivery_confirmed_without_a_duplicate": compose,
