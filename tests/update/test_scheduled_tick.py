@@ -26,10 +26,10 @@ class ScheduledTick(unittest.TestCase):
         core = self.root / "core"
         core.write_text("#!/bin/sh\nexit 91\n")
         core.chmod(0o700)
-        self.trusted = self.root / "root.json"
-        self.trusted.write_text("synthetic root, unused by scheduler unit tests")
-        self.trusted.chmod(0o644)
-        self.values = dict(trusted_root=str(self.trusted), state=str(self.state), managed_root=str(self.managed),
+        self.bootstrap_path = self.root / "root.json"
+        self.bootstrap_path.write_text("synthetic root, unused by scheduler unit tests")
+        self.bootstrap_path.chmod(0o644)
+        self.values = dict(trusted_root=str(self.bootstrap_path), state=str(self.state), managed_root=str(self.managed),
                            core_cli=str(core), control_socket=str(self.root / "core.sock"), publisher_key="b" * 64,
                            min_feed_revision=4, core_revision="a" * 40, min_sequence=2)
         self.config = self.root / "update.json"
@@ -61,7 +61,7 @@ class ScheduledTick(unittest.TestCase):
         caches = []
 
         def stage(root, feed, state, revision, minimum, **options):
-            self.assertEqual((root, state, revision, minimum), (self.trusted, self.state, "a" * 40, 2))
+            self.assertEqual((root, state, revision, minimum), (self.bootstrap_path, self.state, "a" * 40, 2))
             self.assertEqual(options, {"managed": self.managed, "scheduled": True})
             self.assertIsInstance(feed, scheduled.PeerFeed)
             self.assertEqual((feed.core, feed.control, feed.publisher, feed.min_revision),
