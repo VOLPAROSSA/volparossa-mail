@@ -16,6 +16,7 @@ The owner can pick up messages once, or leave the receiver running to collect
 new mail after reconnection. Thunderbird opens them in its ordinary Inbox.
 [Download the Linux alpha](https://github.com/VOLPAROSSA/volparossa-mail/releases/tag/v0.1.2-alpha.1) ·
 [Install the paired-mail add-on](docs/paired-mail-linux.md) ·
+[Upgrade an existing paired Mail installation](docs/paired-mail-linux-upgrade.md) ·
 [Configure the receiver](integration/peer-mail/README.md) ·
 [Read the Thunderbird delivery results](docs/evidence/README.md)
 
