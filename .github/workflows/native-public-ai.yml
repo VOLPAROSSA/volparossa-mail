@@ -129,7 +129,7 @@ jobs:
           cd build/paired-release
           printf '%s\n' \
             '2a3a515d6ca88307184b32bd6db98fb17328ed1c1cb8b3df611f7f8bddf29d89  before.tar.gz' \
-            '7d453537dd757918499ea6109e7630e078bd058e17f11379285943797fb9e754  after.tar.gz' \
+            '6df02b39fdfbb4a1deb30ed3998003e3c656179b010eeea006f565dd7442ada7  after.tar.gz' \
             'f3f3c74bc895ea4b00b6c7040bb7bcdf60003b0909fa1938a8f8ad4351de1db4  ai.tar.gz' > packages.sha256
           sha256sum --strict --check packages.sha256
           tar -xzf before.tar.gz -C before
