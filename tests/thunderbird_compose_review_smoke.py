@@ -17,7 +17,8 @@ from smoke_thunderbird_stalwart import PREFERENCES, port_open, retire, stage_thu
 from thunderbird_composed_draft import (COMPOSE, COMPOSE_WINDOW, FOLDER, REVIEW_WINDOW, SAVED_VERSION,
     allow_compose_review, click_compose_review, compose_review_page, save_in_composer, wait_compose_review)
 from thunderbird_import_ui import Display, Marionette, wait_for
-from thunderbird_peer_draft_guest import CREATE, MESSAGE, PANE, UNPAIRED_REVIEW, manager_active, review
+from thunderbird_peer_draft_guest import (CREATE, MESSAGE, PANE, SENDER_PREFERENCES,
+    UNPAIRED_REVIEW, manager_active, review)
 
 ADDON = "volparossa-peer-draft@volparossa.local"
 PAIRED = "The recipient is paired. Send this saved version, including its attachments, into private custody."
@@ -50,8 +51,9 @@ def browser(work, bundle, arm, theme, node, output, check_return):
     for path in (home, profile, runtime):
         path.mkdir(mode=0o700)
     is_dark = theme == "dark"
-    prefs = PREFERENCES | {"layout.css.prefers-color-scheme.content-override": int(not is_dark),
-                            "ui.systemUsesDarkTheme": int(is_dark)}
+    base_prefs = SENDER_PREFERENCES if check_return else PREFERENCES
+    prefs = base_prefs | {"layout.css.prefers-color-scheme.content-override": int(not is_dark),
+                          "ui.systemUsesDarkTheme": int(is_dark)}
     (profile / "user.js").write_text("".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n"
                                              for k, v in prefs.items()))
     owner = home / ".config/volparossa/mail"
