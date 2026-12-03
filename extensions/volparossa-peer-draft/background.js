@@ -23,8 +23,8 @@ async function openReview(selection, compose) {
     reviews.set(key, {selection, url: page.href, expiresAt: Date.now() + reviewLifetime, compose});
   }
   try {
-    return await (compose ? browser.windows.create({url: page.href, type: "normal"})
-      : browser.tabs.create({url: page.href}));
+    const window = compose ? await browser.windows.create({type: "normal"}) : null;
+    return await browser.tabs.create(window ? {windowId: window.id, url: page.href} : {url: page.href});
   } catch (error) {
     reviews.delete(key);
     throw error;
