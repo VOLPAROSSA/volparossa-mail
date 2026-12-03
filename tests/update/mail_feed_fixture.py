@@ -35,11 +35,13 @@ class MailFeedFixture:
         signed.sign(signer if signer is not None else self.signers[role])
         return signed.to_bytes()
 
-    def publish(self, version, sequence, package, *, core=None, expired=False, target_signer=None):
+    def publish(self, version, sequence, package, *, core=None, expired=False, target_signer=None, managed_protocol=None):
         target = TargetFile.from_data(TARGET, package, ["sha256"])
         target.unrecognized_fields["custom"] = dict(
             sequence=sequence, source_revision=self.source, core_revision=self.core if core is None else core,
         )
+        if managed_protocol is not None:
+            target.unrecognized_fields["custom"]["managed_protocol"] = managed_protocol
         path = self.targets / f"{target.hashes['sha256']}.{TARGET}"
         path.write_bytes(package)
         targets = self.signed(Targets(version, expires=self.expiry, targets={TARGET: target}), "targets", target_signer)
