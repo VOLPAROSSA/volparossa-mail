@@ -101,6 +101,23 @@ class ManagedMail(unittest.TestCase):
         self.fixture.activate()
         self.assertEqual((self.fixture.current / installer.XPI_NAME).read_bytes(), self.fixture.after)
 
+    def test_profile_lock_replacement_refuses_exchange(self):
+        write_record = managed.write_record
+        lock = self.fixture.profile / ".parentlock"
+
+        def finish_preparation_and_replace_lock(*args, **kwargs):
+            write_record(*args, **kwargs)
+            lock.unlink()
+            lock.touch(mode=0o600)
+
+        with patch.object(managed, "write_record", side_effect=finish_preparation_and_replace_lock):
+            with self.assertRaisesRegex(ValueError, "profile lock was replaced"):
+                self.fixture.activate()
+        self.assertEqual((self.fixture.current / installer.XPI_NAME).read_bytes(), self.fixture.before)
+        self.assertFalse((self.fixture.current.parent / managed.RECORD).exists())
+        self.fixture.activate()
+        self.assertEqual((self.fixture.current / installer.XPI_NAME).read_bytes(), self.fixture.after)
+
     def test_pause_and_live_profile_lock_refuse_selection(self):
         pause = self.fixture.root / "paused"
         pause.touch()

@@ -113,12 +113,12 @@ def pair(work, providers):
 
 
 @contextlib.contextmanager
-def launched(args):
+def launched(args, *, stderr=subprocess.DEVNULL):
     child = subprocess.Popen(
         args,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=stderr,
         start_new_session=True,
     )
     try:
@@ -522,6 +522,18 @@ def prepare_review_profile(work):
     return home, profile, owner
 
 
+def verify_competing_thunderbird_start(profile):
+    from mail_managed_install import idle_profile
+
+    args = ["dbus-run-session", "--", "/opt/thunderbird/thunderbird", "--headless",
+            "--no-remote", "--profile", str(profile)]
+    with idle_profile(profile) as verify_profile_lock:
+        with launched(args, stderr=subprocess.PIPE) as contender:
+            _, stderr = contender.communicate(timeout=20)
+            assert contender.returncode != 0 and b"is already running" in stderr, stderr[-1500:]
+        verify_profile_lock()
+
+
 def managed_selection(work, update_python, core_revision):
     home, profile, owner = prepare_review_profile(work)
     store = work / "managed-mail"
@@ -561,6 +573,7 @@ def managed_selection(work, update_python, core_revision):
             b"Mail update refused: the managed Thunderbird profile is still open",
         }, "managed selection must refuse the running native Thunderbird profile"
         assert installed.read_bytes() == before_xpi
+    verify_competing_thunderbird_start(profile)
     selected = subprocess.run(update, capture_output=True, timeout=35)
     assert selected.returncode == 0, selected.stderr.decode(errors="replace").strip()[-1500:]
     release = json.loads(selected.stdout)
@@ -576,7 +589,8 @@ def managed_selection(work, update_python, core_revision):
     assert (previous / "integration/peer-mail/thunderbird-host.py").read_bytes() == before_host
     assert manifest.read_bytes() == before_registration and manifest.with_suffix(".node").readlink() == before_node
     assert MANAGED_POLICY.read_bytes() == before_policy and (owner / "address-book.json").read_bytes() == before_contacts
-    return {"running_profile_refused": True, "stable_policy_installed_selected_xpi": True,
+    return {"running_profile_refused": True, "competing_start_refused_with_lock_intact": True,
+            "stable_policy_installed_selected_xpi": True,
             "preserved_draft_and_previous_package": True, "release_sha256": release["sha256"],
             "policy_installed_xpi_sha256": installed_sha, "selected_version": version}
 

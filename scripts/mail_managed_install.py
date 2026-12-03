@@ -65,10 +65,14 @@ def idle_profile(profile: Path):
             fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except (BlockingIOError, PermissionError) as exc:
             raise ValueError("the managed Thunderbird profile is still open") from exc
-        if not os.path.samestat(info, lock.lstat()):
-            raise ValueError("the managed Thunderbird profile lock was replaced")
-        refuse_symlink_only_profile_lock(profile / "lock")
-        yield
+
+        def verify():
+            if not os.path.samestat(info, lock.lstat()):
+                raise ValueError("the managed Thunderbird profile lock was replaced")
+            refuse_symlink_only_profile_lock(profile / "lock")
+
+        verify()
+        yield verify
     finally:
         os.close(fd)
 
@@ -187,7 +191,7 @@ def activate_verified_bundle(
     if addon_order(version) < addon_order("0.1.6"):
         raise ValueError("the new add-on does not support managed Mail version binding")
     record = {**release, "addon_version": version}
-    with idle_profile(profile), registration_lock() as registration:
+    with idle_profile(profile) as verify_profile_lock, registration_lock() as registration:
         if (parse_record(read_owner_file(enrolled, MAX_RECORD_BYTES, private=True)) != enrollment
                 or describe_enrollment(root, profile, policy) != enrollment):
             raise ValueError("the managed Thunderbird profile or policy changed")
@@ -228,6 +232,7 @@ def activate_verified_bundle(
                 sync_directory(root)
         if os.path.lexists(root / "paused"):
             raise ValueError("managed Mail activation is paused")
+        verify_profile_lock()
         exchange(active, retained)
         sync_directory(root)
 
