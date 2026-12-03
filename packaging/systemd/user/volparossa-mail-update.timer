@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodically check the owner's enrolled VOLPAROSSA Mail release
+
+[Timer]
+OnCalendar=hourly
+Persistent=yes
+RandomizedDelaySec=15min
+AccuracySec=1min
+Unit=volparossa-mail-update.service
+
+[Install]
+WantedBy=timers.target

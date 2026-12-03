@@ -13,6 +13,7 @@ from tuf.api.metadata import TargetFile
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from mail_update import ReleaseError, TARGET, signed_release, stage_update
 from mail_feed_fixture import MailFeedFixture
+from mail_managed_install import ManagedSelectionDeferred
 from peer_draft_install import XPI_NAME
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -96,3 +97,70 @@ class ManagedReleaseContract(unittest.TestCase):
         with self.assertRaisesRegex(ReleaseError, "older or reused a sequence"):
             select()
         self.assertEqual(json.loads((state / "staged.json").read_bytes()), recovered)
+
+    def test_rollout_scope_and_bounds_are_signed(self):
+        source, core = "b" * 40, "a" * 40
+        target = TargetFile.from_data(TARGET, b"synthetic rollout bytes", ["sha256"])
+        custom = dict(sequence=3, source_revision=source, core_revision=core, rollout_percent=30)
+        target.unrecognized_fields["custom"] = custom
+        with self.assertRaisesRegex(ReleaseError, "invalid managed Mail rollout policy"):
+            signed_release(target, core)
+        custom["managed_protocol"] = 1
+        self.assertEqual(signed_release(target, core)["rollout_percent"], 30)
+        for invalid in (None, True, "30", -1, 101):
+            with self.subTest(invalid=invalid):
+                custom["rollout_percent"] = invalid
+                with self.assertRaisesRegex(ReleaseError, "invalid managed Mail rollout policy"):
+                    signed_release(target, core)
+
+    def test_fresh_signed_rollout_policy_can_change_without_replacing_the_release(self):
+        site = ManagedFixture(self.enterContext(ExitStack()))
+        feed = MailFeedFixture(site.root.parent, site.release["source_revision"], site.release["core_revision"])
+        state = site.root.parent / "update"
+        archive = site.archive.read_bytes()
+        feed.bootstrap.chmod(0o644)
+
+        def select():
+            return stage_update(feed.bootstrap, feed.feed, state, feed.core, 1, managed=site.root, scheduled=True)
+
+        feed.publish(1, 2, archive, managed_protocol=1, rollout_percent=0)
+        with self.assertRaises(ManagedSelectionDeferred) as deferred:
+            select()
+        self.assertEqual(deferred.exception.reason, "outside_rollout")
+        self.assertEqual((site.current / XPI_NAME).read_bytes(), site.before)
+        feed.publish(2, 2, archive, managed_protocol=1, rollout_percent=100)
+        self.assertEqual(select()["rollout_percent"], 100)
+        self.assertEqual((site.current / XPI_NAME).read_bytes(), site.after)
+        feed.publish(3, 2, archive, managed_protocol=1, rollout_percent=0)
+        self.assertEqual(select()["rollout_percent"], 0)
+        self.assertEqual((site.current / XPI_NAME).read_bytes(), site.after)
+        feed.publish(4, 2, site.candidate("0.1.8").read_bytes(), managed_protocol=1, rollout_percent=100)
+        with self.assertRaisesRegex(ReleaseError, "older or reused a sequence"):
+            select()
+        feed.publish(5, 2, archive, managed_protocol=1)
+        with self.assertRaisesRegex(ReleaseError, "older or reused a sequence"):
+            select()
+
+    def test_scheduled_bootstrap_protects_the_bytes_it_actually_reads(self):
+        site = ManagedFixture(self.enterContext(ExitStack()))
+        feed = MailFeedFixture(site.root.parent, site.release["source_revision"], site.release["core_revision"])
+        state = site.root.parent / "update"
+        feed.publish(1, 2, site.archive.read_bytes(), managed_protocol=1, rollout_percent=100)
+        root = feed.bootstrap
+
+        def select():
+            return stage_update(root, feed.feed, state, feed.core, 1, managed=site.root, scheduled=True)
+
+        root.chmod(0o660)
+        with self.assertRaisesRegex(ReleaseError, "owner-controlled trusted root"):
+            select()
+        original = root.with_suffix(".original")
+        root.chmod(0o644)
+        root.rename(original)
+        root.symlink_to(original)
+        with self.assertRaises(OSError):
+            select()
+        self.assertFalse(state.exists())
+        root.unlink()
+        original.rename(root)
+        self.assertEqual(select()["sha256"], site.release["sha256"])

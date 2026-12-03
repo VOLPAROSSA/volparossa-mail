@@ -8,7 +8,9 @@ on:
       - '.github/workflows/mail-update.yml'
       - 'scripts/mail_update.py'
       - 'scripts/mail_managed_install.py'
+      - 'scripts/mail_update_tick.py'
       - 'scripts/peer_draft_install.py'
+      - 'packaging/systemd/user/**'
       - 'tests/update/**'
   push:
     branches: [main]
@@ -17,7 +19,9 @@ on:
       - '.github/workflows/mail-update.yml'
       - 'scripts/mail_update.py'
       - 'scripts/mail_managed_install.py'
+      - 'scripts/mail_update_tick.py'
       - 'scripts/peer_draft_install.py'
+      - 'packaging/systemd/user/**'
       - 'tests/update/**'
 
 permissions:
@@ -30,7 +34,7 @@ concurrency:
 jobs:
   verify-release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -46,3 +50,29 @@ jobs:
         run: |
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
             "$UPDATE_PYTHON" -I -B -m unittest discover -s tests/update -v
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.19.0'
+      - name: Provision the locked Signal runtime for the disposable timer owner
+        run: |
+          npm ci --prefix integration/signal-mail --ignore-scripts --no-audit --no-fund
+          echo 'e24a9e4c701686327d602944de2fc383bccf1b93c371661dd5998f97d8aed7d4  integration/signal-mail/node_modules/@signalapp/libsignal-client/prebuilds/linux-x64/@signalapp+libsignal-client.node' | sha256sum --check
+      - name: Run the actual user timer through signed rollout and exact selection
+        env:
+          UPDATE_PYTHON: ${{ steps.update-runtime.outputs.python }}
+        run: |
+          mkdir -p build/mail-timer
+          bash tests/update/mail_timer_actions.sh "$UPDATE_PYTHON" \
+            "$PWD/integration/signal-mail/node_modules" "$(command -v node)" "$PWD/build/mail-timer"
+          jq -e '.actual_user_timer and .timer_rollout_deferred and .timer_selected_exact_package
+            and .saved_draft_and_registration_preserved and .feed_requests == 2
+            and .feed_revisions == [4,5]
+            and .synthetic_core_unix_transport and .unix_only_service
+            and .private_runtime_retired and .disposable_owner_removed' build/mail-timer/mail-timer.json
+      - name: Keep the user timer receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mail-update-timer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/mail-timer/mail-timer.json
+          if-no-files-found: error
+          retention-days: 14

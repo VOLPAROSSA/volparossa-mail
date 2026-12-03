@@ -7,7 +7,7 @@ on:
     paths:
       - '.github/workflows/native-owner-gateway.yml'
       - 'packaging/postfix/owner-gateway.cf'
-      - 'packaging/systemd/**'
+      - 'packaging/systemd/*'
       - 'scripts/*stalwart*.py'
       - 'scripts/thunderbird_import_ui.py'
       - 'scripts/thunderbird_owner_inbox.py'
