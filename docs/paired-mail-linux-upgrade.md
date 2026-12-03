@@ -242,8 +242,8 @@ enrolled paths and release values for the same owner account.
   "trusted_root": "/home/alex/.config/volparossa/mail-update-root.json",
   "state": "/home/alex/.local/state/volparossa-mail-update",
   "managed_root": "/home/alex/.local/share/volparossa-managed-mail",
-  "core_cli": "/home/alex/.local/bin/volparossa",
-  "control_socket": "/run/user/1000/volparossa/control.sock",
+  "core_cli": "/usr/bin/volparossa",
+  "control_socket": "/run/volparossa/control/agent.sock",
   "publisher_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "min_feed_revision": 1,
   "core_revision": "0123456789abcdef0123456789abcdef01234567",
@@ -251,9 +251,16 @@ enrolled paths and release values for the same owner account.
 }
 ```
 
-Enable the timer for this user session. Each tick uses a fresh Core cache
-inside the unit's temporary runtime directory. The trusted metadata and
-the latest tick result in `last-attempt.json` remain under `state`.
+For the Core system package, the owner must already have operator access
+through `volparossa-users`. If this membership was just granted, start a
+fresh login session so the user service sees it. An owner-private socket
+also works for an owner's own Core instance. The system agent needs a
+Core binary and daemon that support `content fetch-name --ephemeral-cache`.
+
+Enable the timer for this user session. On a system installation, the Core
+agent owns and removes the cache for each tick. An owner-run Core instance
+uses the unit's temporary runtime directory. The trusted metadata and the
+latest tick result in `last-attempt.json` remain under `state`.
 
 ```sh
 systemctl --user daemon-reload
