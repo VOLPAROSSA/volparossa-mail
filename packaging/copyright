@@ -1,0 +1,49 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: VOLPAROSSA Mail
+Source: https://github.com/VOLPAROSSA/volparossa-mail
+
+Files: usr/bin/volparossa-mail
+ usr/lib/volparossa-mail/app/*
+Copyright: VOLPAROSSA contributors
+License: GPL-3.0-only
+ The original license text is retained in
+ /usr/share/doc/volparossa-mail/LICENSE.
+ Source is available from the source repository above.
+
+Files: usr/lib/volparossa-mail/runtime/thunderbird/*
+Copyright: See the unchanged notices in the supplied Thunderbird distribution.
+License: MPL-2.0 and other-licenses
+ Thunderbird 157.0 and its complete distribution notices are retained.
+ The MPL text is also supplied in
+ /usr/share/doc/volparossa-mail/Thunderbird-MPL-2.0.txt.
+ Source provenance and the pinned Thunderbird and Gecko revisions are in
+ /usr/share/doc/volparossa-mail/THIRD_PARTY_LICENSES.md.
+ The upstream Thunderbird source repository is
+ https://github.com/thunderbird/thunderbird-desktop .
+
+Files: usr/lib/volparossa-mail/runtime/node/*
+Copyright: See the unchanged Node.js distribution license.
+License: MIT and other-licenses
+ The complete original Node.js and bundled-component notices are retained in
+ /usr/share/doc/volparossa-mail/Node-LICENSE.txt.
+ Node.js version 24.19.0 source is available from
+ https://nodejs.org/dist/v24.19.0/node-v24.19.0.tar.xz .
+
+Files: usr/lib/volparossa-mail/app/integration/signal-mail/node_modules/@signalapp/libsignal-client/*
+Copyright: See the unchanged upstream LICENSE in this package directory.
+License: AGPL-3.0-only
+ The original LICENSE is retained beside the package files.
+ Source is available from
+ https://github.com/signalapp/libsignal/tree/v0.100.0 .
+
+Files: usr/lib/volparossa-mail/app/integration/signal-mail/node_modules/node-gyp-build/*
+Copyright: See the unchanged upstream LICENSE in this package directory.
+License: MIT
+ The original LICENSE is retained beside the package files.
+ The original npm archive is fixed by the retained package-lock.json.
+
+Files: usr/lib/volparossa-mail/app/integration/signal-mail/node_modules/type-fest/*
+Copyright: See the unchanged upstream license files in this package directory.
+License: MIT or CC0-1.0
+ Both original license-mit and license-cc0 files are retained beside the
+ package files. The original npm archive is fixed by package-lock.json.

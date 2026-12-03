@@ -6,19 +6,25 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/mail-debian-package.yml'
+      - 'LICENSE'
+      - 'THIRD_PARTY_LICENSES.md'
+      - 'docs/paired-mail-linux.md'
       - 'packaging/mail_debian.py'
       - 'packaging/verified_archives.py'
       - 'packaging/node-linux-x64.json'
       - 'packaging/volparossa-mail'
       - 'packaging/README.md'
+      - 'packaging/copyright'
       - 'scripts/peer_draft_install.py'
       - 'scripts/mail_core_setup.py'
       - 'scripts/mail_core_socket.py'
       - 'integration/signal-mail/**'
       - 'integration/peer-mail/**'
       - 'extensions/volparossa-peer-draft/**'
+      - 'extensions/volparossa-mail-host/jmap.mjs'
       - 'tests/test_debian_package.py'
       - 'third_party/thunderbird-extension-smoke.json'
+      - 'third_party/MPL-2.0.txt'
 
 permissions:
   contents: read
@@ -72,6 +78,8 @@ jobs:
               --output "$PWD/build/debian-output/$pass.deb" --source-date-epoch "$epoch"
           done
           cmp build/debian-output/first.deb build/debian-output/second.deb
+          dpkg-deb --fsys-tarfile build/debian-output/first.deb \
+            | tar -xOf - ./usr/share/doc/volparossa-mail/copyright | cmp - packaging/copyright
           dpkg-deb --control build/debian-output/first.deb build/debian-output/control
           test "$(find build/debian-output/control -type f | wc -l)" = 1
           test -f build/debian-output/control/control
@@ -125,6 +133,7 @@ jobs:
               paired_archive_sha256:$paired, deterministic_rebuild:true, separate_private_runtimes:true,
               debian_13_runtime:true, node_version:"24.19.0", thunderbird_version:"157.0",
               signal_import:true, explicit_profile_required:true, maintainer_scripts:false,
+              copyright_retained:true,
               core_connection_verified:false, native_first_launch_verified:false}' \
             > build/debian-output/package-proof.json
       - name: Preserve the candidate and runtime receipt

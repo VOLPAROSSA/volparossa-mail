@@ -117,7 +117,7 @@ def stage_payload(inputs: PackageInputs, staging: Path) -> str:
         shutil.copyfile(ROOT / name, notices / name)
     shutil.copyfile(ROOT / "third_party/MPL-2.0.txt", notices / "Thunderbird-MPL-2.0.txt")
     shutil.copyfile(runtime / "node/LICENSE", notices / "Node-LICENSE.txt")
-    for name in ("node-linux-x64.json", "README.md"):
+    for name in ("node-linux-x64.json", "README.md", "copyright"):
         shutil.copyfile(HERE / name, notices / name)
     with zipfile.ZipFile(io.BytesIO(contents[XPI_NAME])) as addon:
         version = json.loads(addon.read("manifest.json"))["version"]
