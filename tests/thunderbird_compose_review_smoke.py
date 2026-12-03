@@ -115,22 +115,31 @@ def observe_return(driver, screen, work):
             }
         },true);
     """, ADDON)
+    print(json.dumps(toolbar_state(driver, "before-maximize"), sort_keys=True), file=sys.stderr, flush=True)
+    driver.chrome("window.maximize();")
+    wait_for(lambda: driver.chrome("return window.windowState===window.STATE_MAXIMIZED && innerWidth>=1200"))
+    print(json.dumps(toolbar_state(driver, "after-maximize"), sort_keys=True), file=sys.stderr, flush=True)
     try:
         review(driver, screen, uri, "Unpaired review", "unpaired-draft@example.test",
                after=UNPAIRED_REVIEW, recipient=address, send_enabled=False)
     except TimeoutError:
-        state = driver.chrome("""
-            const tab=document.getElementById("tabmail")?.currentTabInfo;
-            const button=document.querySelector("button[extension]");
-            const box=button?.getBoundingClientRect();
-            return {clicks:window.qaMainToolbarClicks, mainFocused:Services.focus.activeWindow===window,
-                normalWindows:[...Services.wm.getEnumerator("mail:3pane")].length,
-                reviewOpen:tab?.browser?.currentURI.scheme==="moz-extension",
-                toolbarHit:!!box && document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)===button};
-        """)
-        print(json.dumps(state, sort_keys=True), file=sys.stderr, flush=True)
+        print(json.dumps(toolbar_state(driver, "after-click"), sort_keys=True), file=sys.stderr, flush=True)
         raise
     return {}
+
+
+def toolbar_state(driver, phase):
+    return driver.chrome("""
+        const tab=document.getElementById("tabmail")?.currentTabInfo;
+        const button=document.querySelector('button[extension="'+arguments[1]+'"]');
+        const box=button?.getBoundingClientRect();
+        const hit=box && document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);
+        return {phase:arguments[0],clicks:window.qaMainToolbarClicks,mainFocused:Services.focus.activeWindow===window,
+            normalWindows:[...Services.wm.getEnumerator("mail:3pane")].length,
+            reviewOpen:tab?.browser?.currentURI.scheme==="moz-extension",width:innerWidth,height:innerHeight,
+            button:box && [box.x,box.y,box.width,box.height],hit:hit?.localName||null,
+            toolbarHit:!!hit && hit.closest("button[extension]")===button};
+    """, phase, ADDON)
 
 
 def capture_review(driver, output, theme, mode):
