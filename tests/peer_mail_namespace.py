@@ -129,16 +129,17 @@ def run(args):
         result = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, timeout=timeout,
                                 preexec_fn=lambda: os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2]))
         receipt = json.loads(result.stdout)
+        if args.managed_feed:
+            assert receipt["running_profile_refused"] is True
+            assert receipt["stable_policy_installed_selected_xpi"] is True
+            assert receipt["preserved_draft_and_previous_package"] is True
+            return receipt
         if args.compose_review:
             assert all(receipt[key] is True for key in
                        ("saved_local_review", "returned_to_main_review", "unpaired_send_disabled"))
             if args.managed_upgrade:
                 assert receipt["policy_installed_exact_xpi"] is True
                 assert receipt["higher_version_recovery_preserved_draft"] is True
-            elif args.managed_feed:
-                assert receipt["running_profile_refused"] is True
-                assert receipt["stable_policy_installed_selected_xpi"] is True
-                assert receipt["preserved_draft_and_previous_package"] is True
             elif args.upgrade_from:
                 assert receipt["upgrade_and_rollback_preserved_draft"] is True
             return receipt
