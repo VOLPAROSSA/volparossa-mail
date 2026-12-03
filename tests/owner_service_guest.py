@@ -2,6 +2,7 @@
 """Exercise the installed Stalwart service with a fictional owner in its private network."""
 
 import hashlib
+import grp
 import json
 import os
 from pathlib import Path
@@ -35,10 +36,11 @@ def wait_ready(user, password, process=None):
     raise TimeoutError("JMAP did not become ready")
 
 
-def bootstrap():
+def bootstrap(packaged=False):
     require(not (STATE / "store.sqlite").exists() and not OWNER.exists(), "fresh test store required")
     owner, password = "owner@volparossa.test", secrets.token_urlsafe(32)
-    command = [sys.executable, "-B", LIB / "initialize-owner.py", owner]
+    command = (["/usr/bin/volparossa-mail-owner", "init", owner] if packaged
+               else [sys.executable, "-B", LIB / "initialize-owner.py", owner])
     supplied = (password + "\n").encode()
     first = subprocess.run(command, input=supplied, capture_output=True, timeout=100, check=True)
     require(first.stdout == b"Owner mailbox ready for the VOLPAROSSA Mail service.\n" and not first.stderr,
@@ -51,6 +53,9 @@ def bootstrap():
     require(second.returncode == 1 and b"already contains a mailbox" in second.stderr
             and (db.stat().st_ino, hashlib.sha256(db.read_bytes()).digest()) == before, "setup replaced an existing mailbox")
     server.write_json(OWNER, {"owner": owner, "password": password})
+    if packaged:
+        os.chown(OWNER, 0, grp.getgrnam("volparossa-mail").gr_gid)
+        OWNER.chmod(0o640)
 
 
 def observe(operation):
@@ -90,11 +95,19 @@ def observe(operation):
 
 if __name__ == "__main__":
     mode, host_namespace = sys.argv[1:]
-    require(os.geteuid() != 0 and socket.if_nameindex() == [(1, "lo")]
-            and os.readlink("/proc/self/ns/net") != host_namespace, "private loopback namespace required")
+    packaged = Path(sys.argv[0]).resolve().parents[1] == Path("/run/volparossa-owner-mail-package-trial")
+    if packaged:
+        OWNER = Path("/run/volparossa-owner-mail-package-trial/trial-owner.json")
     os.umask(0o077)
-    if mode == "bootstrap":
-        bootstrap()
+    if mode == "package-bootstrap":
+        require(packaged and os.geteuid() == 0 and os.readlink("/proc/self/ns/net") == host_namespace,
+                "package bootstrap requires the host fixture")
+        bootstrap(packaged=True)
     else:
-        require(mode in ("deliver", "read"), "unknown operation")
-        observe(mode)
+        require(os.geteuid() != 0 and socket.if_nameindex() == [(1, "lo")]
+                and os.readlink("/proc/self/ns/net") != host_namespace, "private loopback namespace required")
+        if mode == "bootstrap":
+            bootstrap()
+        else:
+            require(mode in ("deliver", "read"), "unknown operation")
+            observe(mode)

@@ -8,13 +8,23 @@ set -euo pipefail
 binary=$(realpath -- "$1")
 expected=$2
 out=$(realpath -- "$3")
+package=${4-}
 [[ ${#expected} == 64 && $(sha256sum "$binary" | cut -d ' ' -f 1) == "$expected" ]]
 lib=/usr/local/libexec/volparossa-mail
 state=/var/lib/volparossa-mail
 fixture=/run/volparossa-owner-mail-trial
 unit=/run/systemd/system/volparossa-mail.service
+drop_in=$unit.d
+vendor=/usr/lib/systemd/system/volparossa-mail.service
 account=volparossa-mail
-for path in "$lib" "$state" "$fixture" "$unit" "$unit.d" /etc/systemd/system/volparossa-mail.service /usr/lib/systemd/system/volparossa-mail.service; do
+if [[ -n "$package" ]]; then
+  package=$(realpath -- "$package")
+  lib=/usr/lib/volparossa-mail-owner
+  fixture=/run/volparossa-owner-mail-package-trial
+  [[ $(dpkg-deb -f "$package" Package) == volparossa-mail-owner ]]
+  if dpkg-query -W volparossa-mail-owner >/dev/null 2>&1; then exit 1; fi
+fi
+for path in "$lib" "$state" "$fixture" "$unit" "$drop_in" /etc/systemd/system/volparossa-mail.service "$vendor" "$vendor.d"; do
   [[ ! -e "$path" && ! -L "$path" ]]
 done
 if getent passwd "$account" >/dev/null || getent group "$account" >/dev/null; then exit 1; fi
@@ -22,34 +32,55 @@ fixture_before=$(mktemp "$RUNNER_TEMP/owner-service-before.XXXXXX")
 fixture_after=$(mktemp "$RUNNER_TEMP/owner-service-after.XXXXXX")
 host_namespace=$(readlink /proc/self/ns/net)
 cleanup() {
-  if [[ -f "$unit" ]]; then sudo systemctl stop volparossa-mail.service; fi
-  sudo rm -rf -- "$fixture" "$unit" "$unit.d" "$state" "$lib"
+  if [[ -f "$unit" || -f "$vendor" ]]; then sudo systemctl stop volparossa-mail.service; fi
+  if [[ -n "$package" ]] && dpkg-query -W volparossa-mail-owner >/dev/null 2>&1; then
+    sudo dpkg --purge volparossa-mail-owner
+  fi
+  sudo rm -rf -- "$fixture" "$unit" "$drop_in" "$state" "$lib"
   sudo systemctl daemon-reload
   if getent passwd "$account" >/dev/null; then sudo userdel "$account"; fi
   if getent group "$account" >/dev/null; then sudo groupdel "$account"; fi
 }
 trap 'cleanup; rm -f -- "$fixture_before" "$fixture_after"' EXIT
-sudo systemd-sysusers "$PWD/packaging/systemd/volparossa-mail.conf"
-sudo install -d -m 0755 "$lib" "$fixture/scripts" "$fixture/tests" "$unit.d"
-sudo install -d -m 0700 -o "$account" -g "$account" "$state"
-sudo install -m 0755 "$binary" "$lib/stalwart"
-sudo install -m 0644 packaging/systemd/{store.json,initialize-owner.py} "$lib/"
-sudo install -m 0644 packaging/systemd/volparossa-mail.service "$unit"
-sudo install -m 0644 packaging/systemd/local-jmap.conf "$unit.d/"
+sudo install -d -m 0755 "$fixture/scripts" "$fixture/tests" "$drop_in"
+if [[ -n "$package" ]]; then
+  sudo dpkg --unpack "$package"
+  [[ $(sha256sum "$lib/stalwart" | cut -d ' ' -f 1) == "$expected" && ! -e "$state" ]]
+  [[ $(systemctl is-enabled volparossa-mail.service || :) == disabled ]]
+  if systemctl is-active --quiet volparossa-mail.service; then exit 1; fi
+  verify_unit=$vendor
+else
+  sudo systemd-sysusers "$PWD/packaging/systemd/volparossa-mail.conf"
+  sudo install -d -m 0755 "$lib"
+  sudo install -d -m 0700 -o "$account" -g "$account" "$state"
+  sudo install -m 0755 "$binary" "$lib/stalwart"
+  sudo install -m 0644 packaging/systemd/{store.json,initialize-owner.py} "$lib/"
+  sudo install -m 0644 packaging/systemd/volparossa-mail.service "$unit"
+  sudo install -m 0644 packaging/systemd/local-jmap.conf "$drop_in/"
+  verify_unit=$unit
+fi
 sudo install -m 0644 scripts/{smoke_stalwart,stalwart_owner_smtp}.py "$fixture/scripts/"
 sudo install -m 0644 tests/owner_service_guest.py "$fixture/tests/"
 printf '[Service]\nPrivateNetwork=yes\nEnvironment=STALWART_HOSTNAME=mail.volparossa.test\n' |
-  sudo tee "$unit.d/disposable.conf" >/dev/null
+  sudo tee "$drop_in/disposable.conf" >/dev/null
 sudo systemctl daemon-reload
-sudo systemd-analyze verify "$unit"
+if [[ -n "$package" ]]; then
+  /usr/bin/volparossa-mail-owner --help >/dev/null
+  [[ $(systemctl show volparossa-mail -p FragmentPath --value) == "$vendor" ]]
+fi
+sudo systemd-analyze verify "$verify_unit"
 sudo systemctl start volparossa-mail
 [[ $(systemctl show volparossa-mail -p ConditionResult --value) == no ]]
 [[ $(systemctl show volparossa-mail -p MainPID --value) == 0 ]]
 guest=/usr/bin/python3
 probe="$fixture/tests/owner_service_guest.py"
-sudo systemd-run --quiet --pipe --wait --collect --property=PrivateNetwork=yes \
-  --property=User="$account" --property=Group="$account" --property=WorkingDirectory="$state" \
-  "$guest" -B "$probe" bootstrap "$host_namespace"
+if [[ -n "$package" ]]; then
+  sudo "$guest" -B "$probe" package-bootstrap "$host_namespace"
+else
+  sudo systemd-run --quiet --pipe --wait --collect --property=PrivateNetwork=yes \
+    --property=User="$account" --property=Group="$account" --property=WorkingDirectory="$state" \
+    "$guest" -B "$probe" bootstrap "$host_namespace"
+fi
 sudo systemctl start volparossa-mail
 first=$(systemctl show volparossa-mail -p MainPID --value)
 [[ "$first" =~ ^[1-9][0-9]*$ ]]
@@ -68,16 +99,26 @@ read_as_owner "$second" read > "$fixture_after"
 cmp "$fixture_before" "$fixture_after"
 restarts=$(systemctl show volparossa-mail -p NRestarts --value)
 [[ "$restarts" == 1 && $(systemctl is-active volparossa-mail) == active ]]
-sudo systemctl stop volparossa-mail
+if [[ -n "$package" ]]; then
+  sudo dpkg --purge volparossa-mail-owner
+  [[ $(sudo stat -c %i "$state/store.sqlite") == "$(jq -r .database_inode "$fixture_after")" ]]
+  [[ ! -e "$vendor" && ! -e "$lib" && ! -e /usr/bin/volparossa-mail-owner ]]
+  if sudo kill -0 "$second" 2>/dev/null; then exit 1; fi
+  sudo systemctl daemon-reload
+else
+  sudo systemctl stop volparossa-mail
+fi
 [[ $(systemctl show volparossa-mail -p MainPID --value) == 0 ]]
 cleanup
 trap 'rm -f -- "$fixture_before" "$fixture_after"' EXIT
 [[ ! -e "$state" && ! -e "$lib" && ! -e "$unit" && ! -e "$fixture" ]]
 if getent passwd "$account" >/dev/null; then exit 1; fi
 jq --arg sha "$expected" --argjson restarts "$restarts" \
+  --arg package "$package" \
   '{server_sha256:$sha, missing_store_skipped:true, first_owner_provisioned:true, existing_store_preserved:true, automatic_restarts:$restarts,
     same_mail_and_sqlite:true, private_loopback:true, clean_stop:true, removed:true,
-    original_bytes,original_sha256,received_bytes,received_sha256}' \
+    original_bytes,original_sha256,received_bytes,received_sha256}
+    + if $package == "" then {} else {package_dormant_on_unpack:true, package_purge_preserved_mailbox:true} end' \
   "$fixture_after" > "$out/owner-service.json"
 
 python3 -B tests/owner_imaps.py --server "$binary" > "$out/owner-imaps.json"

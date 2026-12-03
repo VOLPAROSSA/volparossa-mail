@@ -7,7 +7,6 @@ from dataclasses import dataclass
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -24,6 +23,7 @@ ROOT: Final = HERE.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(HERE))
 from peer_draft_install import BUNDLE_FILES, HOST_MEMBER, XPI_NAME, package, update_members
+from debian import debian_staging, publish_debian, write_control
 from verified_archives import PackageInputError, copy_node, extract_archive, verified_archive
 
 DEPENDENCIES: Final = (
@@ -145,32 +145,11 @@ def stage_payload(inputs: PackageInputs, staging: Path) -> str:
 
 
 def build(inputs: PackageInputs, output: Path, epoch: int) -> None:
-    if (os.geteuid() == 0 or os.uname().machine != "x86_64"
-            or tuple(os.environ.get(key) for key in ("GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "RUNNER_OS"))
-            != ("true", "github-hosted", "Linux")):
-        raise PackageInputError("build_requires_unprivileged_hosted_linux")
-    if not output.is_absolute() or output.parent.resolve(strict=True) != output.parent or os.path.lexists(output):
-        raise PackageInputError("output_must_be_new_canonical_path")
-    with tempfile.TemporaryDirectory(prefix="mail-deb-", dir=output.parent) as temporary:
-        staging = Path(temporary) / "package"
-        staging.mkdir(mode=0o755)
+    with debian_staging(output) as staging:
         version = stage_payload(inputs, staging)
-        metadata = staging / "DEBIAN"
-        metadata.mkdir(mode=0o755)
-        size = sum(path.stat().st_size for path in staging.rglob("*") if path.is_file())
-        (metadata / "control").write_text(
-            "Package: volparossa-mail\nVersion: " + version + "\nArchitecture: amd64\n"
-            "Section: mail\nPriority: optional\nMaintainer: VOLPAROSSA contributors\n"
-            "Installed-Size: " + str((size + 1023) // 1024) + "\nDepends: " + DEPENDENCIES + "\n"
-            "Description: VOLPAROSSA Mail development candidate with private Thunderbird runtime\n")
-        for path in [*staging.rglob("*"), staging]:
-            path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
-            os.utime(path, (epoch, epoch), follow_symlinks=False)
-        candidate = Path(temporary) / "volparossa-mail.deb"
-        subprocess.run(["/usr/bin/dpkg-deb", "--root-owner-group", "--build", "--uniform-compression",
-                        "-Zxz", str(staging), str(candidate)], check=True, timeout=300,
-                       env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "SOURCE_DATE_EPOCH": str(epoch)})
-        os.link(candidate, output)
+        write_control(staging, "volparossa-mail", version, DEPENDENCIES,
+                      "VOLPAROSSA Mail development candidate with private Thunderbird runtime")
+        publish_debian(staging, output, epoch)
 
 
 def main() -> int:

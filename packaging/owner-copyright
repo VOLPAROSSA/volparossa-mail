@@ -1,0 +1,18 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: VOLPAROSSA Mail owner mailbox
+Source: https://github.com/VOLPAROSSA/volparossa-mail
+
+Files: *
+Copyright: VOLPAROSSA contributors
+License: GPL-3.0-only
+ See /usr/share/doc/volparossa-mail-owner/LICENSE.
+
+Files: usr/lib/volparossa-mail-owner/stalwart
+Copyright: 2020 Stalwart Labs LLC <hello@stalw.art>
+License: AGPL-3.0-only
+ Stalwart Community 0.16.24, built unchanged with the sqlite feature and
+ without default features. Corresponding source is available at
+ https://github.com/stalwartlabs/stalwart/tree/af37a234981722493b74623a983581691d2b70b6 .
+ The exact source archive, Cargo.lock, compiler and build recipe are recorded
+ in /usr/share/doc/volparossa-mail-owner. The upstream notices in its stalwart
+ directory and the dependency notices indexed by cargo-index.json are retained.

@@ -34,7 +34,7 @@ def verified_archive(path: Path, identity: tuple[str, str], limit: int) -> Itera
             raise PackageInputError("archive_changed")
 
 
-def extract_archive(source: BinaryIO, destination: Path, prefix: str) -> None:
+def extract_archive(source: BinaryIO, destination: Path, prefix: str | None = None) -> None:
     destination.mkdir(mode=0o755)
     count, expanded = 0, 0
     seen: set[Path] = set()
@@ -44,12 +44,12 @@ def extract_archive(source: BinaryIO, destination: Path, prefix: str) -> None:
             expanded += member.size
             name = PurePosixPath(member.name)
             if (count > 30000 or expanded > 1024**3 or member.size < 0
-                    or not name.parts or name.parts[0] != prefix or name.is_absolute()
+                    or not name.parts or (prefix is not None and name.parts[0] != prefix) or name.is_absolute()
                     or any(part in (".", "..") for part in name.parts)
                     or member.linkname or member.pax_headers.get("path", member.name) != member.name
                     or not (member.isdir() or member.isfile())):
                 raise PackageInputError("archive_member_unsafe")
-            relative = Path(*name.parts[1:])
+            relative = Path(*name.parts) if prefix is None else Path(*name.parts[1:])
             if relative in seen:
                 raise PackageInputError("archive_member_duplicate")
             seen.add(relative)
