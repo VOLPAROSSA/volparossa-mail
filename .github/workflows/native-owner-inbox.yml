@@ -25,7 +25,7 @@ on:
       - 'scripts/*stalwart*.py'
       - 'scripts/export_mail_custody.py'
       - 'scripts/thunderbird_*.py'
-      - 'packaging/systemd/**'
+      - 'packaging/systemd/*'
       - 'tests/owner_service_*'
       - 'tests/peer_mail_*'
       - 'integration/peer-mail/**'

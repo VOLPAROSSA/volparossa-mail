@@ -55,11 +55,13 @@ def prepare(work: Path, package: Path, modules: Path, node: Path) -> None:
     policy.write_text(json.dumps({"policies": {"ExtensionSettings": {
         "volparossa-peer-draft@volparossa.local": {"installation_mode": "normal_installed",
             "install_url": xpi.as_uri(), "updates_disabled": True}}}}))
+    policy.chmod(0o600)
     subprocess.run([sys.executable, "-I", "-B", current / "scripts/peer_draft_install.py",
                     "register", "--node", node], stdout=subprocess.DEVNULL, check=True, timeout=15)
     enroll(managed, profile, policy)
     authority = work / "authority"
     feed = MailFeedFixture(authority, SOURCE_REVISION, CORE_REVISION)
+    feed.bootstrap.chmod(0o600)
     for version, percentage in ((1, 0), (2, 100)):
         feed.publish(version, 1, raw, managed_protocol=1, rollout_percent=percentage)
         with zipfile.ZipFile(work / f"feed-{percentage}.zip", "x", compression=zipfile.ZIP_STORED) as archive:
@@ -76,6 +78,7 @@ def prepare(work: Path, package: Path, modules: Path, node: Path) -> None:
     destination = Path.home() / ".config/volparossa/mail-update.json"
     destination.parent.mkdir(mode=0o700, parents=True)
     destination.write_text(json.dumps(config))
+    destination.chmod(0o600)
     (work / "before.json").write_text(json.dumps({"archive_sha256": digest,
         "prior_xpi_sha256": hashlib.sha256(xpi.read_bytes()).hexdigest(),
         "policy": policy.read_text(), "registration": (Path.home() /
