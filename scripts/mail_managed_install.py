@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import sys
 import tempfile
@@ -28,12 +29,19 @@ RENAME_EXCHANGE = 2
 RECORD = "release.json"
 ENROLLMENT = "enrollment.json"
 HEALTH = "health.json"
+COHORT = "cohort"
 SIGNAL = Path("integration/signal-mail")
 SIGNAL_MODULE = Path("node_modules/@signalapp/libsignal-client/prebuilds/linux-x64/@signalapp+libsignal-client.node")
 SIGNAL_MODULE_SHA256 = "e24a9e4c701686327d602944de2fc383bccf1b93c371661dd5998f97d8aed7d4"
 MAX_SIGNAL_MODULE_BYTES = 128 * 1024 * 1024
 MAX_RECORD_BYTES = 4096
 HEALTH_CAPABLE_VERSION = "0.1.7"
+
+
+class ManagedSelectionDeferred(ValueError):
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
 
 
 def refuse_symlink_only_profile_lock(link: Path) -> None:
@@ -50,7 +58,7 @@ def refuse_symlink_only_profile_lock(link: Path) -> None:
                 pass
             else:
                 return
-    raise ValueError("the managed Thunderbird profile has an existing lock")
+    raise ManagedSelectionDeferred("profile_busy", "the managed Thunderbird profile has an existing lock")
 
 
 @contextmanager
@@ -66,7 +74,7 @@ def idle_profile(profile: Path):
         try:
             fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except (BlockingIOError, PermissionError) as exc:
-            raise ValueError("the managed Thunderbird profile is still open") from exc
+            raise ManagedSelectionDeferred("profile_busy", "the managed Thunderbird profile is still open") from exc
 
         def verify():
             if not os.path.samestat(info, lock.lstat()):
@@ -221,21 +229,41 @@ def require_eligible_transition(active: Path, before: dict | None, release: dict
     if "recovery_for" in release:
         failed = release["recovery_for"]
         if before is None or failed != before["sha256"]:
-            raise ValueError("the signed recovery does not match the selected Mail release")
+            raise ManagedSelectionDeferred("recovery_not_applicable", "the signed recovery does not match the selected Mail release")
         health = read_health(active, before)
         if health is None or health["result"] != "failed":
-            raise ValueError("the selected Mail release has no failed health check for recovery")
+            raise ManagedSelectionDeferred("recovery_not_applicable", "the selected Mail release has no failed health check for recovery")
     elif addon_order(prior_version) >= addon_order(HEALTH_CAPABLE_VERSION):
         health = read_health(active, before) if before is not None else None
         if health is None or health["result"] != "passed":
-            raise ValueError("the selected Mail release has not passed its health check")
+            reason = "awaiting_health" if health is None else "awaiting_recovery"
+            raise ManagedSelectionDeferred(reason, "the selected Mail release has not passed its health check")
+
+
+def require_rollout_eligible(root: Path, percent: int) -> None:
+    if type(percent) is not int or not 0 <= percent <= 100:
+        raise ValueError("invalid managed Mail rollout policy")
+    if percent == 100:
+        return
+    path = root / COHORT
+    if os.path.lexists(path):
+        cohort = json.loads(read_owner_file(path, 2, private=True))
+        if type(cohort) is not int or not 0 <= cohort < 100:
+            raise ValueError("invalid managed Mail rollout cohort")
+    else:
+        cohort = secrets.randbelow(100)
+        write_record(path, str(cohort).encode("ascii"), replace=False)
+    if cohort >= percent:
+        raise ManagedSelectionDeferred("outside_rollout", "this Mail installation is outside the signed rollout")
 
 
 def activate_verified_bundle(
-    root: Path, archive: Path, prepared: Path, release: dict,
+    root: Path, archive: Path, prepared: Path, release: dict, *, scheduled: bool = False,
 ) -> None:
     if type(release.get("managed_protocol")) is not int or release["managed_protocol"] != 1:
         raise ValueError("the signed release does not authorize managed selection")
+    if scheduled and "rollout_percent" not in release:
+        raise ManagedSelectionDeferred("rollout_not_authorized", "the signed release does not authorize scheduled selection")
     owner_directory(root, private=True)
     state = archive.parent.resolve(strict=True)
     if state.is_relative_to(root) or root.is_relative_to(state):
@@ -252,13 +280,14 @@ def activate_verified_bundle(
     version = check_update_xpi(xpi)
     if addon_order(version) < addon_order("0.1.6"):
         raise ValueError("the new add-on does not support managed Mail version binding")
-    record = {**release, "addon_version": version, "xpi_sha256": hashlib.sha256(xpi).hexdigest()}
+    record = {key: value for key, value in release.items() if key != "rollout_percent"}
+    record.update(addon_version=version, xpi_sha256=hashlib.sha256(xpi).hexdigest())
     with idle_profile(profile) as verify_profile_lock, registration_lock() as registration:
         if (parse_record(read_owner_file(enrolled, MAX_RECORD_BYTES, private=True)) != enrollment
                 or describe_enrollment(root, profile, policy) != enrollment):
             raise ValueError("the managed Thunderbird profile or policy changed")
         if os.path.lexists(root / "paused"):
-            raise ValueError("managed Mail activation is paused")
+            raise ManagedSelectionDeferred("paused", "managed Mail activation is paused")
         owner_directory(active, private=True)
         owner_directory(current, private=True)
         assert_enrolled(policy, current, registration)
@@ -275,6 +304,8 @@ def activate_verified_bundle(
                 write_record(marker, json.dumps(updated_record, sort_keys=True).encode(), replace=True)
             sync_directory(root)
             return
+        if "rollout_percent" in release:
+            require_rollout_eligible(root, release["rollout_percent"])
         recovering = "recovery_for" in release
         if recovering and before is not None:
             prior_version = before["addon_version"]
@@ -308,7 +339,7 @@ def activate_verified_bundle(
                 next_slot.rename(retained)
                 sync_directory(root)
         if os.path.lexists(root / "paused"):
-            raise ValueError("managed Mail activation is paused")
+            raise ManagedSelectionDeferred("paused", "managed Mail activation is paused")
         verify_profile_lock()
         exchange(active, retained)
         sync_directory(root)

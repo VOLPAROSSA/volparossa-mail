@@ -42,7 +42,7 @@ class MailFeedFixture:
         return signed.to_bytes()
 
     def publish(self, version, sequence, package, *, core=None, expired=False, target_signer=None,
-                managed_protocol=None, recovery_for=None, destination=None):
+                managed_protocol=None, recovery_for=None, rollout_percent=None, destination=None):
         metadata, target_directory = self.metadata, self.targets
         if destination is not None:
             metadata, target_directory = destination / "metadata", destination / "targets"
@@ -56,6 +56,8 @@ class MailFeedFixture:
             target.unrecognized_fields["custom"]["managed_protocol"] = managed_protocol
         if recovery_for is not None:
             target.unrecognized_fields["custom"]["recovery_for"] = recovery_for
+        if rollout_percent is not None:
+            target.unrecognized_fields["custom"]["rollout_percent"] = rollout_percent
         path = target_directory / f"{target.hashes['sha256']}.{TARGET}"
         path.write_bytes(package)
         targets = self.signed(Targets(version, expires=self.expiry, targets={TARGET: target}), "targets", target_signer)

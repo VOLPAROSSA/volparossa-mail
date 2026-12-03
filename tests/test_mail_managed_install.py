@@ -312,3 +312,27 @@ with open(sys.argv[1], "w") as lock:
         self.assertEqual(installer.check_update_xpi(active_xpi.read_bytes()), "0.1.8")
         failed = site.root / ("previous-for-" + release["sha256"]) / "package" / installer.XPI_NAME
         self.assertEqual(failed.read_bytes(), b"corrupt selected add-on")
+
+    def test_scheduled_selection_requires_signed_rollout_and_keeps_a_private_stable_cohort(self):
+        site = self.fixture
+        with self.assertRaises(managed.ManagedSelectionDeferred) as denied:
+            managed.activate_verified_bundle(site.root, site.archive, site.prepared, site.release, scheduled=True)
+        self.assertEqual(denied.exception.reason, "rollout_not_authorized")
+        phased = {**site.release, "rollout_percent": 30}
+        with patch.object(managed.secrets, "randbelow", return_value=47) as allocate:
+            with self.assertRaises(managed.ManagedSelectionDeferred) as deferred:
+                managed.activate_verified_bundle(site.root, site.archive, site.prepared, phased, scheduled=True)
+        self.assertEqual(deferred.exception.reason, "outside_rollout")
+        allocate.assert_called_once_with(100)
+        cohort = site.root / managed.COHORT
+        self.assertEqual(cohort.read_text(), "47")
+        self.assertEqual(cohort.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((site.current / installer.XPI_NAME).read_bytes(), site.before)
+        with patch.object(managed.secrets, "randbelow", side_effect=AssertionError("cohort was reassigned")):
+            eligible = {**phased, "rollout_percent": 48}
+            managed.activate_verified_bundle(site.root, site.archive, site.prepared, eligible, scheduled=True)
+            marker = (site.current.parent / managed.RECORD).read_bytes()
+            managed.activate_verified_bundle(site.root, site.archive, site.prepared, phased, scheduled=True)
+        self.assertNotIn("rollout_percent", json.loads(marker))
+        self.assertEqual((site.current.parent / managed.RECORD).read_bytes(), marker)
+        self.assertEqual((site.current / installer.XPI_NAME).read_bytes(), site.after)

@@ -137,9 +137,9 @@ python -I -B scripts/mail_update.py \
 
 Core must support the named download options `--expected-content-type` and
 `--max-object-bytes`. Supply a new agent cache path or pass
-`--reuse-peer-cache` to reopen the same cache. Production root enrollment,
-authorized publication and unattended scheduling are separate implementation
-steps. Use the manual upgrade above for released archives.
+`--reuse-peer-cache` to reopen the same cache. Provision the trusted release
+root independently of the Core feed. Use the manual upgrade above for the
+published Linux alpha.
 
 ## Select an update for an enrolled Thunderbird installation
 
@@ -203,10 +203,64 @@ python -I -B scripts/mail_managed_install.py --root "$MANAGED_MAIL" --status
 
 The selected add-on reports to its registered native host during startup.
 The host verifies that the launching Thunderbird process holds the enrolled
-profile's POSIX lock. It compares the selected and installed add-on bytes to the release
-record and runs an in-memory Signal check using the enrolled runtime. The
+profile's POSIX lock. It compares the selected and installed add-on bytes to
+the release record and runs an in-memory Signal check using the enrolled runtime. The
 status shows `selected` until that release has a check result, then reports
 `health_check_passed` or `health_check_failed` with its check time. `paused`
 reports the owner's independent pause control. The check uses synthetic
-keys in memory. The owner invokes selection explicitly, including compatible
-recovery. Scheduled deployment remains to be implemented.
+keys in memory.
+
+## Schedule updates for an enrolled profile
+
+The optional systemd user timer retrieves the signed package through the
+enrolled Core publisher. A scheduled selection requires `managed_protocol`
+version `1` and an integer `rollout_percent` in the signed target metadata.
+Clients keep a private rollout cohort. A percentage of `0` holds new
+selections, and `100` admits every cohort. A newer TUF metadata version may
+change the percentage for the same release sequence while preserving the
+archive, Core revision and recovery target. Installed releases keep their
+current selection when the rollout percentage changes. The owner pause,
+profile lock, health gate and signed recovery rules apply to the timer.
+
+On the enrolled owner account, provision the authorized updater snapshot
+and its locked Python dependencies at the user unit's fixed location.
+
+```bash
+updater="$HOME/.local/lib/volparossa-mail-update"
+install -d -m 0700 "$updater/scripts" "$HOME/.config/systemd/user" "$HOME/.config/volparossa"
+python3.12 -m venv "$updater/python"
+"$updater/python/bin/python" -m pip install --only-binary=:all: --require-hashes -r tests/update/requirements.txt
+install -m 0644 scripts/{mail_update_tick,mail_update,mail_managed_install,peer_draft_install}.py "$updater/scripts/"
+install -m 0644 packaging/systemd/user/volparossa-mail-update.{service,timer} "$HOME/.config/systemd/user/"
+```
+
+Write `$HOME/.config/volparossa/mail-update.json` with mode `0600`. Use the
+enrolled paths and release values for the same owner account.
+
+```json
+{
+  "trusted_root": "/home/alex/.config/volparossa/mail-update-root.json",
+  "state": "/home/alex/.local/state/volparossa-mail-update",
+  "managed_root": "/home/alex/.local/share/volparossa-managed-mail",
+  "core_cli": "/home/alex/.local/bin/volparossa",
+  "control_socket": "/run/user/1000/volparossa/control.sock",
+  "publisher_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "min_feed_revision": 1,
+  "core_revision": "0123456789abcdef0123456789abcdef01234567",
+  "min_sequence": 1
+}
+```
+
+Enable the timer for this user session. Each tick uses a fresh Core cache
+inside the unit's temporary runtime directory. The trusted metadata and
+the latest tick result in `last-attempt.json` remain under `state`.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now volparossa-mail-update.timer
+systemctl --user list-timers volparossa-mail-update.timer
+journalctl --user -u volparossa-mail-update.service
+```
+
+Read `last-attempt.json` for the latest timer result and use `--status` for
+the current installation's last startup check.

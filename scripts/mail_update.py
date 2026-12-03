@@ -192,7 +192,7 @@ def signed_release(target: TargetFile, core_revision: str) -> dict:
         raise ReleaseError("paired Mail update unavailable")
     release = target.custom
     required = {"sequence", "source_revision", "core_revision"}
-    optional = {"managed_protocol", "recovery_for"}
+    optional = {"managed_protocol", "recovery_for", "rollout_percent"}
     if not isinstance(release, dict) or not required <= release.keys() <= required | optional:
         raise ReleaseError("invalid paired Mail release metadata")
     if (type(release["sequence"]) is not int or release["sequence"] < 1
@@ -212,6 +212,10 @@ def signed_release(target: TargetFile, core_revision: str) -> dict:
         if (release.get("managed_protocol") != 1 or not isinstance(failed, str)
                 or not SHA256.fullmatch(failed) or failed == sha256):
             raise ReleaseError("invalid managed Mail recovery authority")
+    if "rollout_percent" in release:
+        percent = release["rollout_percent"]
+        if release.get("managed_protocol") != 1 or type(percent) is not int or not 0 <= percent <= 100:
+            raise ReleaseError("invalid managed Mail rollout policy")
     return {**release, "sha256": sha256, "length": target.length}
 
 
@@ -220,6 +224,22 @@ def owner_directory(path: Path) -> None:
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise ReleaseError("update state needs an owner-only directory")
+
+
+def read_bootstrap(root: Path, *, scheduled: bool) -> bytes:
+    if not scheduled:
+        with root.open("rb") as stream:
+            return stream.read(MAX_ROOT_BYTES + 1)
+    fd = os.open(root, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid())
+                or info.st_nlink != 1 or info.st_mode & 0o022 or not 0 < info.st_size <= MAX_ROOT_BYTES):
+            raise ReleaseError("scheduled selection requires an owner-controlled trusted root")
+        bootstrap = stream.read(MAX_ROOT_BYTES + 1)
+        if len(bootstrap) != info.st_size:
+            raise ReleaseError("trusted root changed while reading")
+        return bootstrap
 
 
 def pin_bootstrap(state: Path, work: Path, state_fd: int, bootstrap: bytes) -> None:
@@ -258,10 +278,12 @@ def sync_metadata(path: Path) -> None:
 
 def stage_update(
     root: Path, feed: Path | PeerFeed, state: Path, core_revision: str, min_sequence: int,
-    *, prepare_package: bool = False, managed: Path | None = None,
+    *, prepare_package: bool = False, managed: Path | None = None, scheduled: bool = False,
 ) -> dict:
     if not GIT_REVISION.fullmatch(core_revision) or min_sequence < 1:
         raise ReleaseError("locally enrolled Core revision and release sequence required")
+    if scheduled and managed is None:
+        raise ReleaseError("scheduled selection requires an enrolled Mail installation")
     local_state = state.resolve()
     if isinstance(feed, Path):
         local_feed = feed.resolve()
@@ -272,8 +294,7 @@ def stage_update(
         cache = feed.cache.resolve()
         if local_state.is_relative_to(cache) or cache.is_relative_to(local_state) or root.resolve().is_relative_to(cache):
             raise ReleaseError("the Core cache must be separate from local trust and state")
-    with root.open("rb") as stream:
-        bootstrap = stream.read(MAX_ROOT_BYTES + 1)
+    bootstrap = read_bootstrap(root, scheduled=scheduled)
     if not 0 < len(bootstrap) <= MAX_ROOT_BYTES:
         raise ReleaseError("invalid trusted root size")
     owner_directory(state)
@@ -297,8 +318,16 @@ def stage_update(
                     sys.path.remove(scripts)
                 archive = state / f'{release["sha256"]}.tar.gz'
                 prepared = state / "packages" / release["sha256"]
-                activate_verified_bundle(managed, archive, prepared, release)
+                activate_verified_bundle(managed, archive, prepared, release, scheduled=scheduled)
             return release
+
+
+def same_release_sequence(previous: dict, offered: dict) -> bool:
+    if "rollout_percent" in previous and "rollout_percent" in offered:
+        return {key: value for key, value in previous.items() if key != "rollout_percent"} == {
+            key: value for key, value in offered.items() if key != "rollout_percent"
+        }
+    return previous == offered
 
 
 def verify_and_stage(
@@ -328,8 +357,8 @@ def verify_and_stage(
     receipt = state / "staged.json"
     if receipt.exists():
         previous = json.loads(receipt.read_bytes())
-        if (release["sequence"] < previous["sequence"]
-                or (release["sequence"] == previous["sequence"] and release != previous)):
+        if (release["sequence"] < previous["sequence"] or (release["sequence"] == previous["sequence"]
+                and not same_release_sequence(previous, release))):
             raise ReleaseError("paired Mail release is older or reused a sequence")
 
     package = state / f'{release["sha256"]}.tar.gz'

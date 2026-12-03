@@ -1,0 +1,14 @@
+[Unit]
+Description=Check the owner's enrolled VOLPAROSSA Mail release
+
+[Service]
+Type=oneshot
+ExecStart="%h/.local/lib/volparossa-mail-update/python/bin/python" -I -B "%h/.local/lib/volparossa-mail-update/scripts/mail_update_tick.py" --config "%h/.config/volparossa/mail-update.json" --runtime-directory "%t/volparossa-mail-update"
+UMask=0077
+NoNewPrivileges=yes
+RuntimeDirectory=volparossa-mail-update
+RuntimeDirectoryMode=0700
+TimeoutStartSec=15min
+KillMode=control-group
+LimitCORE=0
+RestrictAddressFamilies=AF_UNIX
