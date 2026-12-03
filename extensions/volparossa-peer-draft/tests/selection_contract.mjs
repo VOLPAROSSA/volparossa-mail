@@ -44,6 +44,10 @@ function background(initial, {allowCompose = true} = {}) {
       },
       onRemoved: {addListener: listener => { close = listener; }},
     },
+    windows: {create: async ({url, type}) => {
+      assert.equal(type, "normal");
+      return url;
+    }},
     runtime: {getURL: () => page, onMessage: {addListener: listener => { receive = listener; }}},
   };
   runInNewContext(source("background.js"), {
