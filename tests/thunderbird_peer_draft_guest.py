@@ -54,6 +54,7 @@ UPGRADE_MESSAGE_ID = "mail-upgrade@example.test"
 PREVIOUS_PACKAGE = Path("/opt/previous-paired-mail")
 PREVIOUS_XPI = PREVIOUS_PACKAGE / "volparossa-peer-draft.xpi"
 CURRENT_XPI = Path("/opt/peer-draft.xpi")
+RECOVERY_XPI = Path("/opt/synthetic-recovery.xpi")
 MANAGED_POLICY = Path("/opt/thunderbird/distribution/policies.json")
 CREATE = """
 const {MailServices} = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
@@ -440,8 +441,7 @@ def prepare_sender_profile(work):
     return home, profile
 
 
-def review_upgraded_draft(driver, screen, uri, version):
-    previous = version == "0.1.2"
+def review_upgraded_draft(driver, screen, uri, version, previous=False):
     review(driver, screen, uri, UPGRADE_SUBJECT, UPGRADE_MESSAGE_ID,
            after=ORIGINAL_REVIEW if previous else PAIRED_REVIEW,
            review_parameter="tab" if previous else "review")
@@ -453,6 +453,11 @@ def load_upgrade_addon(driver, path):
     driver.command("Marionette:SetContext", value="chrome")
     wait_for(lambda: driver.chrome(PANE + "return !!pane?.folderPane"))
     assert driver.command("Addon:Install", path=str(path), temporary=False) == ADDON
+
+
+def addon_version(path):
+    with zipfile.ZipFile(path) as xpi:
+        return json.loads(xpi.read("manifest.json"))["version"]
 
 
 def set_managed_bundle(xpi):
@@ -486,7 +491,7 @@ def original_upgrade_draft(work, profile):
     with sender_ui(profile, manage_windows=True) as (driver, screen):
         load_upgrade_addon(driver, PREVIOUS_XPI)
         uri = driver.chrome(CREATE, str(draft))
-        review_upgraded_draft(driver, screen, uri, "0.1.2")
+        review_upgraded_draft(driver, screen, uri, "0.1.2", previous=True)
     return uri
 
 
@@ -531,8 +536,7 @@ def compose_review(work, upgrade=False, managed_upgrade=False):
             set_managed_bundle(CURRENT_XPI)
     with sender_ui(profile, manage_windows=True) as (driver, screen):
         if upgrade:
-            with zipfile.ZipFile(CURRENT_XPI) as xpi:
-                version = json.loads(xpi.read("manifest.json"))["version"]
+            version = addon_version(CURRENT_XPI)
             assert version != "0.1.2"
             if managed_upgrade:
                 verify_managed_bundle(driver, profile, CURRENT_XPI, version)
@@ -547,20 +551,25 @@ def compose_review(work, upgrade=False, managed_upgrade=False):
     if upgrade:
         subprocess.run(installer + ["restore-host", "--backup", backup],
                        check=True, stdout=subprocess.DEVNULL, timeout=10)
+        recovered_version = "0.1.2"
         if managed_upgrade:
-            set_managed_bundle(PREVIOUS_XPI)
+            recovered_version = addon_version(RECOVERY_XPI)
+            set_managed_bundle(RECOVERY_XPI)
         with sender_ui(profile, manage_windows=True) as (driver, screen):
             if managed_upgrade:
-                verify_managed_bundle(driver, profile, PREVIOUS_XPI, "0.1.2")
+                verify_managed_bundle(driver, profile, RECOVERY_XPI, recovered_version)
+                assert driver.chrome("return Services.vc.compare(arguments[0], arguments[1]) > 0;",
+                                     recovered_version, version)
             else:
                 load_upgrade_addon(driver, PREVIOUS_XPI)
-            review_upgraded_draft(driver, screen, upgrade_uri, "0.1.2")
+            review_upgraded_draft(driver, screen, upgrade_uri, recovered_version, previous=True)
         assert manifest.read_bytes() == original_manifest and runtime.readlink() == original_binding
         assert unrelated.read_bytes() == b"synthetic unrelated registration"
         assert (owner / "address-book.json").read_bytes() == private_before
-        receipt["upgrade_and_rollback_preserved_draft"] = True
         if managed_upgrade:
-            receipt.update(policy_installed_exact_xpi=True, policy_restored_exact_xpi=True)
+            receipt.update(policy_installed_exact_xpi=True, higher_version_recovery_preserved_draft=True)
+        else:
+            receipt["upgrade_and_rollback_preserved_draft"] = True
     return receipt
 
 

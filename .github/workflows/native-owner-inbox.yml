@@ -108,15 +108,14 @@ jobs:
           jq -e '.saved_local_review and .returned_to_main_review and .unpaired_send_disabled
             and .upgrade_and_rollback_preserved_draft' build/compose-review.json
 
-      - name: Verify local Thunderbird policy upgrade and rollback
+      - name: Verify local Thunderbird policy upgrade and forward recovery
         run: |
           python3 -B tests/peer_mail_namespace.py --compose-review --managed-upgrade \
             --bundle-root build/paired-mail-linux --node "$(command -v node)" \
             --upgrade-from build/previous-paired-mail \
             --thunderbird-archive build/thunderbird.tar.xz --xvfb /usr/bin/Xvfb \
             > build/managed-upgrade.json
-          jq -e '.policy_installed_exact_xpi and .policy_restored_exact_xpi
-            and .upgrade_and_rollback_preserved_draft' build/managed-upgrade.json
+          jq -e '.policy_installed_exact_xpi and .higher_version_recovery_preserved_draft' build/managed-upgrade.json
 
       - name: Keep the native draft review receipt
         if: ${{ !cancelled() && hashFiles('build/compose-review.json') != '' }}

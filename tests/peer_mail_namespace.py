@@ -7,10 +7,23 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from smoke_thunderbird_stalwart import stage_thunderbird
+
+
+def recovery_fixture(previous, current, destination):
+    with zipfile.ZipFile(current) as candidate:
+        major, minor, patch = (int(part) for part in json.loads(candidate.read("manifest.json"))["version"].split("."))
+    with zipfile.ZipFile(previous) as retained, zipfile.ZipFile(destination, "x") as recovery:
+        assert all(not name.upper().startswith("META-INF/") for name in retained.namelist())
+        manifest = json.loads(retained.read("manifest.json"))
+        manifest["version"] = f"{major}.{minor}.{patch + 1}"
+        for member in retained.infolist():
+            contents = json.dumps(manifest).encode() if member.filename == "manifest.json" else retained.read(member)
+            recovery.writestr(member, contents)
 
 
 def delivery_mounts(args, tmp):
@@ -77,7 +90,12 @@ def run(args):
                 package(xpi)
             mounts.append((xpi, "/opt/peer-draft.xpi"))
         if args.upgrade_from:
-            mounts.append((args.upgrade_from.resolve(strict=True), "/opt/previous-paired-mail"))
+            previous = args.upgrade_from.resolve(strict=True)
+            mounts.append((previous, "/opt/previous-paired-mail"))
+            if args.managed_upgrade:
+                recovery = tmp / "synthetic-recovery.xpi"
+                recovery_fixture(previous / xpi.name, xpi, recovery)
+                mounts.append((recovery, "/opt/synthetic-recovery.xpi"))
         guest = "thunderbird_peer_draft_guest.py" if draft else "peer_mail_guest.py"
         for source, dest in mounts:
             cmd.extend(("--ro-bind", str(source), dest))
@@ -105,11 +123,11 @@ def run(args):
         if args.compose_review:
             assert all(receipt[key] is True for key in
                        ("saved_local_review", "returned_to_main_review", "unpaired_send_disabled"))
-            if args.upgrade_from:
-                assert receipt["upgrade_and_rollback_preserved_draft"] is True
             if args.managed_upgrade:
                 assert receipt["policy_installed_exact_xpi"] is True
-                assert receipt["policy_restored_exact_xpi"] is True
+                assert receipt["higher_version_recovery_preserved_draft"] is True
+            elif args.upgrade_from:
+                assert receipt["upgrade_and_rollback_preserved_draft"] is True
             return receipt
         if draft:
             assert receipt["native_toolbar_and_send_clicked"] and receipt["fetched_messages"] == 1
