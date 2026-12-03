@@ -1,0 +1,113 @@
+name: Standalone Mail round trip
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/standalone-mail-roundtrip.yml'
+      - 'scripts/smoke_stalwart.py'
+      - 'scripts/smoke_thunderbird_stalwart.py'
+      - 'scripts/stalwart_owner_smtp.py'
+      - 'scripts/thunderbird_import_ui.py'
+      - 'scripts/thunderbird_owner_inbox.py'
+      - 'tests/debian_first_launch_gui.py'
+      - 'tests/debian_mail_roundtrip.py'
+      - 'tests/standalone-mail-stalwart-pin.json'
+      - 'tests/thunderbird_composed_draft.py'
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packaged-mail:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: VOLPAROSSA/volparossa
+          ref: 6a67e8d9c83529bba226d8ca97090ed3b717fa85
+          path: build/core-source
+          persist-credentials: false
+          sparse-checkout: tests/packaging
+      - name: Verify the original installer and Stalwart runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          core=build/core-source/tests/packaging
+          jq -e '[.[] | select(.files["volparossa-mail-debian13-amd64.tar.gz"].output == "mail.tar.gz")]
+                 | select(length == 1)' "$core/shared-storage-app-pins.json" > "$RUNNER_TEMP/mail-pin.json"
+          python3 -B "$core/original-actions-artifacts.py" "$RUNNER_TEMP/mail-pin.json" "$RUNNER_TEMP/mail-input"
+          python3 -B "$core/original-actions-artifacts.py" tests/standalone-mail-stalwart-pin.json "$RUNNER_TEMP/stalwart-input"
+          tar -xOzf "$RUNNER_TEMP/stalwart-input/stalwart-runtime.tar.gz" bin/stalwart > "$RUNNER_TEMP/stalwart"
+          printf '%s  %s\n' 92b0f16123cf08e603fd677bbff5fe15708585c764cbbab4a9bea6e7ec12bb24 "$RUNNER_TEMP/stalwart" | sha256sum --check
+          chmod 0555 "$RUNNER_TEMP/stalwart"
+      - name: Install the standalone Mail download on clean Debian 13
+        run: |
+          set -euo pipefail
+          docker build --tag volparossa-standalone-mail-proof -f - "$RUNNER_TEMP/mail-input" <<'DOCKERFILE'
+          FROM debian:13-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              ca-certificates dbus-x11 libnss3-tools openbox openssl xauth xvfb
+          RUN --mount=type=bind,source=mail.tar.gz,target=/tmp/mail.tar.gz,readonly \
+              mkdir /tmp/mail-input && tar -xzf /tmp/mail.tar.gz -C /tmp/mail-input \
+              && /tmp/mail-input/installer/volparossa-app-install --check-core | grep -F '"state":"missing"' \
+              && printf 'y\n' | /tmp/mail-input/installer/install --install \
+              && /tmp/mail-input/installer/volparossa-app-install --check-core | grep -F '"state":"compatible"' \
+              && dpkg-query -W -f='${Status} ${Version}\n' volparossa-mail | grep -Fx 'install ok installed 0.1.7-3' \
+              && dpkg-query -W -f='${Status} ${Version}\n' volparossa volparossa-private-dns-worker | grep -Fxc 'install ok installed 0.1.0-1' | grep -Fx 2 \
+              && useradd --create-home --uid 10001 --user-group mail-owner \
+              && rm -r /tmp/mail-input /var/lib/apt/lists
+          DOCKERFILE
+      - name: Send and reopen the same message through the installed Thunderbird
+        run: |
+          set -euo pipefail
+          mkdir -m 0700 build/standalone-mail-proof
+          files=(tests/debian_first_launch_gui.py tests/debian_mail_roundtrip.py tests/thunderbird_composed_draft.py
+                 scripts/smoke_stalwart.py scripts/smoke_thunderbird_stalwart.py scripts/stalwart_owner_smtp.py
+                 scripts/thunderbird_import_ui.py scripts/thunderbird_owner_inbox.py)
+          mounts=()
+          for file in "${files[@]}"; do
+            mounts+=(--mount "type=bind,src=$PWD/$file,dst=/qa/${file##*/},readonly")
+          done
+          docker run --rm --init --network none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --user mail-owner --shm-size 256m --tmpfs /tmp:rw,nosuid,nodev,size=256m \
+            --tmpfs /home/mail-owner:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 \
+            --tmpfs /run/user/10001:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 \
+            --tmpfs /opt/work:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 \
+            --env HOME=/home/mail-owner --env XDG_RUNTIME_DIR=/run/user/10001 \
+            --env GDK_BACKEND=x11 --env MOZ_CRASHREPORTER_DISABLE=1 \
+            --mount "type=bind,src=$RUNNER_TEMP/stalwart,dst=/opt/stalwart,readonly" "${mounts[@]}" \
+            volparossa-standalone-mail-proof xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' \
+            dbus-run-session -- sh -ec '
+              openbox --sm-disable >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager; wait $manager || true" EXIT
+              python3 -B /qa/debian_mail_roundtrip.py
+            ' | tee build/standalone-mail-proof/guest.log
+          jq -e --arg revision "$(git rev-parse HEAD)" --arg installer "$(sha256sum "$RUNNER_TEMP/mail-input/mail.tar.gz" | cut -d" " -f1)" \
+            --arg stalwart "$(sha256sum "$RUNNER_TEMP/stalwart" | cut -d" " -f1)" '
+              select(.smtp_messages_delivered == 1 and .same_message_opened_over_imap_tls
+                and .untrusted_certificate_rejected and .same_package_profile_after_reopen
+                and .paired_addon_version == "0.1.7" and .message_bytes > 0 and .process_groups_joined)
+              | . + {source_revision:$revision, installer_sha256:$installer, stalwart_sha256:$stalwart}
+            ' < <(tail -n 1 build/standalone-mail-proof/guest.log) > build/standalone-mail-proof/roundtrip.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && hashFiles('build/standalone-mail-proof/guest.log') != ''
+        with:
+          name: standalone-mail-roundtrip-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: build/standalone-mail-proof/
+          if-no-files-found: error
+          retention-days: 7

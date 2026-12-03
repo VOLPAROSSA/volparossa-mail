@@ -1,0 +1,20 @@
+[
+  {
+    "repository": "VOLPAROSSA/volparossa-mail",
+    "workflow": ".github/workflows/native-owner-inbox.yml",
+    "revision": "d4e69f9e9124d21bfe5cbf371e7c130bc53170b7",
+    "run": 47058635535,
+    "attempt": 1,
+    "artifact": 15695633761,
+    "name": "mail-custody-runtime-47058635535-1",
+    "bytes": 124737564,
+    "sha256": "5a3030e0a2ad26e3c756c7e118b5e0980aa2323ea57aeeb366aa137569e8a8ae",
+    "files": {
+      "mail-custody-runtime.tar.gz": {
+        "bytes": 124737396,
+        "sha256": "bcc738c980afb061e5ba87a0e95fd32268a35ff43bc93c45c89aa3ef93f5bf70",
+        "output": "stalwart-runtime.tar.gz"
+      }
+    }
+  }
+]

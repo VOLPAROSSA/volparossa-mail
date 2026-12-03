@@ -52,7 +52,7 @@ def configure(admin, private):
     return ca
 
 
-def open_profile(private, ca, prefs):
+def verify_imap_certificate(ca):
     context = ssl.create_default_context()
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     with socket.create_connection(("127.0.0.1", PORT), timeout=10) as conn:
@@ -65,10 +65,18 @@ def open_profile(private, ca, prefs):
     with socket.create_connection(("127.0.0.1", PORT), timeout=10) as conn:
         with context.wrap_socket(conn, server_hostname="127.0.0.1") as peer:
             require(peer.recv(512).startswith(b"* OK "), "imap-tls-greeting")
-    profile = private / "inbox-profile"
-    profile.mkdir(mode=0o700)
+
+
+def trust_imap_ca(profile, ca):
     quiet("certutil", "-N", "--empty-password", "-d", "sql:" + str(profile))
     quiet("certutil", "-A", "-d", "sql:" + str(profile), "-t", "C,,", "-n", "Isolated Mail CA", "-i", ca)
+
+
+def open_profile(private, ca, prefs):
+    verify_imap_certificate(ca)
+    profile = private / "inbox-profile"
+    profile.mkdir(mode=0o700)
+    trust_imap_ca(profile, ca)
     (profile / "user.js").write_text("".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n"
         for k, v in (prefs | {"mailnews.mark_message_read.auto": False}).items()))
     return profile
