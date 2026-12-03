@@ -60,6 +60,8 @@ class DirectoryFetcher(FetcherInterface):
                         yield chunk
         except FileNotFoundError as exc:
             raise exceptions.DownloadHTTPError("update data unavailable", 404) from exc
+        except OSError as exc:
+            raise exceptions.DownloadError("could not read update data as a regular file") from exc
 
 
 def signed_release(target: TargetFile, core_revision: str) -> dict:

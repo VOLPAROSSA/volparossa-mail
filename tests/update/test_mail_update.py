@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,7 +13,8 @@ from securesystemslib.signer import CryptoSigner
 from tuf.api import exceptions
 from tuf.api.metadata import MetaFile, Metadata, Root, Snapshot, TargetFile, Targets, Timestamp
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
 from mail_update import ReleaseError, TARGET, stage_update
 
 CORE = "a" * 40
@@ -68,7 +70,14 @@ class MailUpdate(unittest.TestCase):
         old = b"previous paired Mail test artifact"
         next_release = b"next paired Mail test artifact"
         self.publish(1, 1, old)
-        first = self.stage()
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", SCRIPTS / "mail_update.py",
+             "--trusted-root", self.bootstrap, "--feed", self.feed, "--state", self.state,
+             "--core-revision", CORE, "--min-sequence", "1"],
+            check=True, capture_output=True, timeout=15,
+        )
+        first = json.loads(result.stdout)
+        self.assertEqual(first.pop("state"), "verified")
         self.assertEqual(self.stage(), first)
         self.assertEqual((self.state / (first["sha256"] + ".tar.gz")).read_bytes(), old)
         target = self.publish(2, 2, next_release)
