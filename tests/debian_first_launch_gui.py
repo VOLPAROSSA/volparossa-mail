@@ -69,19 +69,18 @@ def verify_registration(profile: Path) -> None:
     print("Selected profile inode, private native registration, host executable and Node binding verified.", flush=True)
 
 
-def capture_address_book(screenshot: Path) -> None:
-    subprocess.run(["scrot", screenshot], check=True, timeout=10)
-    initial_frame = screenshot.read_bytes()
-    subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+shift+b"], check=True, timeout=5)
-
-    def frame_changed() -> bool:
-        screenshot.unlink()
+def capture_account_setup(screenshot: Path) -> None:
+    def account_fields_visible() -> bool:
+        screenshot.unlink(missing_ok=True)
         subprocess.run(["scrot", screenshot], check=True, timeout=10)
-        return screenshot.read_bytes() != initial_frame
+        screenshot.chmod(0o644)
+        result = subprocess.run(["tesseract", screenshot, "stdout", "--psm", "11"],
+                                check=True, capture_output=True, text=True, timeout=10)
+        labels = " ".join(result.stdout.lower().split())
+        return "full name" in labels and "email address" in labels
 
-    wait_for(frame_changed, 15)
-    screenshot.chmod(0o644)
-    print("The X11 view changed after opening the local Address Book.", flush=True)
+    wait_for(account_fields_visible, 60)
+    print("The rendered account form shows the full name and email address fields.", flush=True)
 
 
 def exercise(profile: Path) -> None:
@@ -112,7 +111,7 @@ def exercise(profile: Path) -> None:
             print(f"Paired add-on active, version {manifest['version']}, XPI SHA-256 "
                   f"{hashlib.sha256(installed.read_bytes()).hexdigest()}.", flush=True)
             verify_registration(profile)
-            capture_address_book(Path("/evidence/first-launch.png"))
+            capture_account_setup(Path("/evidence/first-launch.png"))
         except (AssertionError, OSError, RuntimeError, subprocess.SubprocessError):
             log_end = errors.seek(0, os.SEEK_END)
             errors.seek(max(0, log_end - 4096))

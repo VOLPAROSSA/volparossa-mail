@@ -70,7 +70,8 @@ To prepare the enrollment separately from application startup, use
 `state: prepared` result describes the local files and registration. The [package workflow](../.github/workflows/mail-debian-package.yml) opens the installed desktop entry through GIO
 on a disposable Debian 13 X11 display with networking isolated.
 It checks the visible private Thunderbird process, the active paired extension in
-the selected profile, the installed XPI bytes and the packaged native host registration.
+the selected profile, the installed XPI bytes, the packaged native host registration,
+and the rendered name and email address fields.
 
 The private runtime operates beside an existing Thunderbird installation.
 Shared-Core setup is available at

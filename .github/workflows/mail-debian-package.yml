@@ -123,7 +123,7 @@ jobs:
           FROM debian:13-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
           ARG RUNTIME_PACKAGES
           RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $RUNTIME_PACKAGES \
-              dbus-x11 desktop-file-utils libglib2.0-bin xauth xvfb xdotool scrot \
+              dbus-x11 desktop-file-utils libglib2.0-bin scrot tesseract-ocr tesseract-ocr-eng xauth xvfb xdotool \
               && rm -rf /var/lib/apt/lists/* \
               && useradd --create-home --uid 10001 --user-group mail-owner \
               && install -d -m 0700 -o mail-owner -g mail-owner /run/user/10001
