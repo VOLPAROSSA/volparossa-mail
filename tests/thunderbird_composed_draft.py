@@ -12,7 +12,7 @@ SMTP_BODY = "Ordinary mail from the existing Thunderbird account."
 COMPOSE_WINDOW = 'const w=Services.wm.getMostRecentWindow("msgcompose"); '
 REVIEW_WINDOW = 'const review=Services.wm.getMostRecentWindow("mail:3pane"); '
 COMPOSE_REVIEW_WAIT = "Save this message in Local Folders → Drafts, then reopen the review from the compose toolbar."
-SAVED_VERSION = "Save any newer edits before sending."
+SAVED_VERSION = "To include newer edits, save the draft and choose Review privately again from the compose toolbar."
 
 COMPOSE = """
 const {MailServices} = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
