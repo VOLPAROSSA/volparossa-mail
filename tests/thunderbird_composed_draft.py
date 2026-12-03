@@ -161,14 +161,12 @@ def save_in_composer(driver, screen, attachment):
     uri = driver.chrome(COMPOSE, str(attachment))
     expected_drafts = driver.chrome(FOLDER + "return folder.getTotalMessages(false)") + 1
     allow_compose_review(driver, screen)
-    coords = wait_for(lambda: driver.chrome(COMPOSE_WINDOW + """
+    wait_for(lambda: driver.chrome(COMPOSE_WINDOW + """
         const field=w?.document.getElementById("msgSubject");
-        if (field?.value!=="Private peer acceptanc") return null;
-        const r=field.getBoundingClientRect();
-        return r.width && [(w.mozInnerScreenX+r.x+r.width/2)*w.devicePixelRatio,
-                           (w.mozInnerScreenY+r.y+r.height/2)*w.devicePixelRatio];
+        if (field?.value!=="Private peer acceptanc" || Services.focus.activeWindow!==w) return false;
+        field.focus();
+        return w.document.activeElement===field;
     """))
-    screen.click(*coords)
     screen.press("End")
     screen.press("e")
     wait_for(lambda: driver.chrome(COMPOSE_WINDOW + 'return w?.document.getElementById("msgSubject").value==="Private peer acceptance"'))
