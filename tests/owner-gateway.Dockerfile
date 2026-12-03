@@ -10,5 +10,7 @@ RUN printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d \
     && apt-get -o Acquire::Retries=3 update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates iproute2 openssl postfix python3 util-linux zlib1g \
+        dbus-x11 fonts-dejavu-core libasound2t64 libdbus-glib-1-2 libgtk-3-0t64 \
+        libnss3-tools libxtst6 x11-xkb-utils xauth xvfb \
     && useradd --system --user-group --no-create-home --shell /usr/sbin/nologin volparossa-mail \
     && rm -rf /var/lib/apt/lists/*
