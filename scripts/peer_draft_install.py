@@ -27,7 +27,8 @@ HOST = ROOT / "integration/peer-mail/thunderbird-host.py"
 ADDON_ID = "volparossa-peer-draft@volparossa.local"
 NAME = "org.volparossa.peer_mail"
 XPI_NAME = "volparossa-peer-draft.xpi"
-XPI_SOURCES = ("manifest.json", "background.js", "draft.html", "draft.css", "draft.mjs")
+LEGACY_XPI_SOURCES = ("manifest.json", "background.js", "draft.html", "draft.css", "draft.mjs")
+XPI_SOURCES = (*LEGACY_XPI_SOURCES, "local-draft.js")
 HOST_MEMBER = "integration/peer-mail/thunderbird-host.py"
 MAX_BUNDLE_EXPANDED = 32 * 1024 * 1024
 MAX_XPI_BYTES = 2 * 1024 * 1024
@@ -177,7 +178,7 @@ def check_update_xpi(data: bytes) -> str:
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         members = archive.infolist()
         names = {member.orig_filename for member in members}
-        if (len(members) != len(names) or names != {*XPI_SOURCES, "LICENSE"}
+        if (len(members) != len(names) or names not in ({*LEGACY_XPI_SOURCES, "LICENSE"}, {*XPI_SOURCES, "LICENSE"})
                 or sum(member.file_size for member in members) > MAX_XPI_BYTES
                 or any(member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
                        or member.flag_bits & 1
@@ -191,13 +192,18 @@ def check_update_xpi(data: bytes) -> str:
                "content_security_policy", "background"}
     gecko = addon["browser_specific_settings"]["gecko"]
     permissions = addon.get("permissions")
+    expected_permissions = ["accountsRead", "messagesRead", "nativeMessaging"]
+    if "local-draft.js" in names:
+        expected_permissions.append("storage")
+        if addon.get("background") != {"scripts": ["local-draft.js", "background.js"]}:
+            raise ValueError("invalid paired Mail draft entry point")
     if (not set(addon) <= allowed or type(addon["manifest_version"]) is not int or addon["manifest_version"] != 2
             or set(addon["browser_specific_settings"]) != {"gecko"}
             or set(gecko) != {"id", "strict_min_version"} or gecko["id"] != ADDON_ID
             or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", addon["version"])
             or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", gecko["strict_min_version"])
             or not isinstance(permissions, list)
-            or sorted(permissions) != ["accountsRead", "messagesRead", "nativeMessaging"]
+            or sorted(permissions) != expected_permissions
             or addon.get("optional_permissions", []) not in ([], ["compose"])):
         raise ValueError("paired Mail update XPI changes its identity or permission contract")
     return addon["version"]

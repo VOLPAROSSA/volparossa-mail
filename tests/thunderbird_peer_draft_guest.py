@@ -196,7 +196,7 @@ def review_unpaired_draft(driver, screen, uri, work):
 def click_draft(driver, screen, source, compose):
     directory = install_paired_extension(driver)
     if compose:
-        uri, original = save_in_composer(driver, screen, source)
+        uri, original = save_in_composer(driver, screen, source, prefer_paired=True)
     else:
         uri, original = driver.chrome(CREATE, str(source)), MESSAGE
     message_id = str(BytesParser(policy=policy.default).parsebytes(original)["Message-ID"]).strip("<>")
@@ -330,9 +330,9 @@ def ordinary_smtp(profile, user, password, account, inbox):
         current = message_ids()
         return current if current != before else None
 
-    with sender_ui(profile) as (driver, screen):
+    with sender_ui(profile, manage_windows=True) as (driver, screen):
         driver.command("Marionette:SetContext", value="chrome")
-        send_in_composer(driver, screen, ADDON, SMTP_PORT, user)
+        send_in_composer(driver, screen, ADDON, SMTP_PORT, user, ordinary_override=True)
     after = wait_for(delivered, 25)
     assert len(after) == 2 and before < after
     (email_id,) = after - before
@@ -342,7 +342,8 @@ def ordinary_smtp(profile, user, password, account, inbox):
     assert parsed["To"].addresses[0].addr_spec == user
     assert parsed["Subject"] == SMTP_SUBJECT and parsed["Message-ID"]
     assert parsed.get_body().get_content().strip() == SMTP_BODY
-    return {"received_with_installed_paired_addon": True, "message_bytes": len(raw), "message_sha256": digest(raw)}
+    return {"received_with_installed_paired_addon": True, "allowed_ordinary_once": True,
+            "message_bytes": len(raw), "message_sha256": digest(raw)}
 
 
 def receive_in_inbox(work, recipient_profile, invitation, core_message_id, fetched, original, message_id,
@@ -781,9 +782,10 @@ def compose_review(work, upgrade=False, managed_upgrade=False):
             review_upgraded_draft(driver, screen, upgrade_uri, version)
         else:
             install_paired_extension(driver)
-        uri, _ = save_in_composer(driver, screen, attachment)
+        uri, _ = save_in_composer(driver, screen, attachment, prefer_paired=True)
         review_unpaired_draft(driver, screen, uri, work)
-    receipt = {"saved_local_review": True, "returned_to_main_review": True, "unpaired_send_disabled": True}
+    receipt = {"saved_local_review": True, "returned_to_main_review": True, "unpaired_send_disabled": True,
+               "send_opened_preferred_review": True}
     if upgrade:
         subprocess.run(installer + ["restore-host", "--backup", backup],
                        check=True, stdout=subprocess.DEVNULL, timeout=10)
@@ -877,6 +879,7 @@ def trial(work, compose):
         "used_registered_node": True,
         "edited_and_saved_in_composer": compose,
         "reviewed_saved_draft_from_compose_toolbar": compose,
+        "send_opened_preferred_review": compose,
         "filelink_refused_before_custody": compose,
         "unpaired_recipient_refused_in_review": compose,
         "retained_delivery_confirmed_without_a_duplicate": compose,

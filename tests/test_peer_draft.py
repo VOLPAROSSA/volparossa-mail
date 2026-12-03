@@ -40,9 +40,8 @@ class PeerDraft(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             owner = Path(temp) / "volparossa/mail"
 
-            def preview(raw):
-                payload = json.dumps({"version": 1, "operation": host.REVIEW,
-                                      "message": base64.b64encode(raw).decode()}).encode()
+            def native(request):
+                payload = json.dumps({"version": 1, **request}).encode()
                 run = subprocess.run([sys.executable, "-I", "-B", host.__file__],
                     input=struct.pack("=I", len(payload)) + payload,
                     env=dict(os.environ, XDG_CONFIG_HOME=temp), capture_output=True, timeout=10, check=True)
@@ -51,7 +50,15 @@ class PeerDraft(unittest.TestCase):
                 self.assertEqual(size, len(run.stdout) - 4)
                 return json.loads(run.stdout[4:])
 
+            def preview(raw):
+                return native({"operation": host.REVIEW, "message": base64.b64encode(raw).decode()})
+
+            def classify(recipient):
+                return native({"operation": host.CLASSIFY, "addon_version": "0.1.8",
+                               "sender": "Sender <sender@example.test>", "recipient": recipient})
+
             self.assertEqual(preview(source), {"status": "ordinary_mail_required"})
+            self.assertEqual(classify("owner@example.test"), {"status": "ordinary_mail_required"})
             self.assertFalse(owner.exists())
             owner.mkdir(mode=0o700, parents=True)
             profile = owner / "peer"
@@ -65,6 +72,10 @@ class PeerDraft(unittest.TestCase):
                 ]}))
             book.chmod(0o600)
             self.assertEqual(preview(source), {"status": "ready_for_private_delivery"})
+            self.assertEqual(classify("Contact <owner@EXAMPLE.test>"), {"status": "prefer_paired"})
+            self.assertEqual(classify("unpaired@example.test"), {"status": "ordinary_mail_required"})
+            self.assertEqual(classify("owner@example.test\r\nBcc: other@example.test"), {"status": "unconfirmed"})
+            self.assertEqual(classify("Group: owner@example.test;"), {"status": "unconfirmed"})
             unknown = source.replace(b"owner@example.test", b"unpaired@example.test")
             self.assertEqual(preview(unknown), {"status": "ordinary_mail_required"})
             self.assertEqual(set(owner.iterdir()), {profile, book})

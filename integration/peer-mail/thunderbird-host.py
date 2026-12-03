@@ -31,6 +31,7 @@ MAX_FRAME = 4 * ((MAX_STORED + 2) // 3) + 512
 REVIEW = "review_selected_draft"
 SEND = "send_selected_draft"
 HEALTH = "check_managed_health"
+CLASSIFY = "classify_compose_route"
 SIGNAL_MODULE = "node_modules/@signalapp/libsignal-client/prebuilds/linux-x64/@signalapp+libsignal-client.node"
 SIGNAL_MODULE_SHA256 = "e24a9e4c701686327d602944de2fc383bccf1b93c371661dd5998f97d8aed7d4"
 SIGNAL_HEALTH_OK = b"VOLPAROSSA managed Signal health 1\n"
@@ -158,6 +159,17 @@ def receive(stream, managed_version=None):
     if len(payload) != length:
         raise ValueError("incomplete request")
     request = json.loads(payload)
+    if isinstance(request, dict) and request.get("operation") == CLASSIFY:
+        if (set(request) != {"version", "operation", "addon_version", "sender", "recipient"}
+                or type(request["version"]) is not int or request["version"] != 1
+                or not isinstance(request["addon_version"], str)
+                or (managed_version is not None and request["addon_version"] != managed_version)):
+            raise ValueError("unsupported route request")
+        sender, recipient = request["sender"], request["recipient"]
+        if any(not isinstance(value, str) or not re.fullmatch(r"[^\x00-\x1f\x7f]{1,512}", value)
+               for value in (sender, recipient)):
+            raise ValueError("invalid compose address")
+        return CLASSIFY, f"From: {sender}\r\nTo: {recipient}\r\n\r\n".encode()
     if isinstance(request, dict) and request.get("operation") == HEALTH:
         if (set(request) != {"version", "operation", "addon_version"}
                 or type(request["version"]) is not int or request["version"] != 1
@@ -312,7 +324,9 @@ def process(operation, mime):
         return managed_health()
     # Each saved original has a stable operation ID across popup and process restarts.
     selection = hashlib.sha256(b"VOLPAROSSA Thunderbird saved draft v1\0" + mime).hexdigest()
-    if operation == REVIEW:
+    if operation == CLASSIFY:
+        args, timeout = ["--classify"], 5
+    elif operation == REVIEW:
         args, timeout = ["--review"], 15
     else:
         # Older registrations rely on the desktop PATH until registered again.
@@ -331,7 +345,13 @@ def process(operation, mime):
         output.seek(0)
         reply = json.load(output)
     if result.returncode == 3 and reply.get("status") == "ordinary_mail_required":
-        return {"status": "ordinary_mail_required"}
+        if operation != CLASSIFY or reply.get("reason") in ("sender_not_owner", "no_trusted_recipient"):
+            return {"status": "ordinary_mail_required"}
+        return {"status": "unconfirmed"}
+    if operation == CLASSIFY:
+        return {"status": "prefer_paired"} if result.returncode == 0 and reply == {
+            "status": "prefer_paired",
+        } else {"status": "unconfirmed"}
     if operation == REVIEW:
         return reply if result.returncode == 0 and reply in (
             {"status": "ready_for_private_delivery"}, {"status": "existing_selection"},

@@ -44,7 +44,16 @@ From 0.1.5, you can open the same review while writing. Choose
 With the compose window still open, save the message
 in **Local Folders → Drafts** and choose the action again. The review uses
 the version saved by Thunderbird. Save any newer edits before reopening
-the review. Ordinary **Send** still uses your Thunderbird account.
+the review.
+
+From 0.1.8, turn on **Prefer paired delivery when I press Send** in the review
+to use it as the first choice for a message to one paired recipient. A current
+draft in **Local Folders → Drafts** opens for review. If the draft contains
+unsaved edits, save it locally and press **Send** again. The review asks you to
+confirm private custody. Ordinary mail to an unpaired recipient still uses
+the Thunderbird account. For a paired recipient, **Allow ordinary send once**
+lets you return to that composer and press **Send** again within one minute.
+An unconfirmed private delivery can be checked from the same draft.
 
 The sender confirms custody from two providers. The recipient checks for new
 mail and opens the delivery in the ordinary Thunderbird Inbox. For an

@@ -78,7 +78,7 @@ class ManagedReleaseContract(unittest.TestCase):
         feed.publish(1, 2, site.archive.read_bytes(), managed_protocol=1)
         previous = select()
         evidence = site.record_health("failed")
-        archive = site.candidate("0.1.8").read_bytes()
+        archive = site.candidate().read_bytes()
         signed_for = previous["sha256"]
         feed.publish(2, 3, archive, managed_protocol=1, recovery_for=signed_for,
                      target_signer=CryptoSigner.generate_ed25519())
@@ -134,7 +134,7 @@ class ManagedReleaseContract(unittest.TestCase):
         feed.publish(3, 2, archive, managed_protocol=1, rollout_percent=0)
         self.assertEqual(select()["rollout_percent"], 0)
         self.assertEqual((site.current / XPI_NAME).read_bytes(), site.after)
-        feed.publish(4, 2, site.candidate("0.1.8").read_bytes(), managed_protocol=1, rollout_percent=100)
+        feed.publish(4, 2, site.candidate().read_bytes(), managed_protocol=1, rollout_percent=100)
         with self.assertRaisesRegex(ReleaseError, "older or reused a sequence"):
             select()
         feed.publish(5, 2, archive, managed_protocol=1)

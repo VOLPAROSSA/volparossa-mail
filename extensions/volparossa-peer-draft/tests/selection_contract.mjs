@@ -11,19 +11,31 @@ const folder = {id: "local-drafts", accountId: "local", specialUse: ["drafts"]};
 const draft = {id: 41, folder, headerMessageId: "selected@example.test", author: "owner@example.test",
   recipients: ["peer@example.test"], ccList: [], bccList: [], subject: "Selected draft"};
 
-function background(initial, {allowCompose = true} = {}) {
-  let click, clickCompose, receive, save, close, grant, revoke, tick = 0, selection = initial, serial = 0;
+const envelope = {from: "owner@example.test", to: ["peer@example.test"], cc: [], bcc: [], isModified: false};
+
+function background(initial, {allowCompose = true, preferred = false, route = "prefer_paired",
+  retained = "ordinary_mail_required"} = {}) {
+  let click, clickCompose, receive, save, beforeSend, close, grant, revoke, tick = 0, selection = initial, serial = 0;
   let activeWindow = 4;
   const calls = [];
   const native = [];
   const openedWindows = [];
-  const compose = {onAfterSave: {
-    addListener: listener => { save = listener; },
-    removeListener: listener => { if (save === listener) save = undefined; },
-  }};
+  const compose = {
+    onAfterSave: {
+      addListener: listener => { save = listener; },
+      removeListener: listener => { if (save === listener) save = undefined; },
+    },
+    onBeforeSend: {
+      addListener: listener => { beforeSend = listener; },
+      removeListener: listener => { if (beforeSend === listener) beforeSend = undefined; },
+    },
+  };
   const api = {
     browserAction: {onClicked: {addListener: listener => { click = listener; }}},
     composeAction: {onClicked: {addListener: listener => { clickCompose = listener; }}},
+    storage: {local: {get: async () => ({preferPairedMail: preferred})}},
+    accounts: {get: async () => ({type: "none"})},
+    messages: {get: async () => draft, getRaw: async () => new Blob(["Saved correspondence"])},
     permissions: {
       request: async ({permissions}) => {
         assert.equal(permissions.join(","), "compose");
@@ -60,13 +72,21 @@ function background(initial, {allowCompose = true} = {}) {
       getManifest: () => manifest,
       sendNativeMessage: async (host, request) => {
         native.push({host, ...request});
+        if (request.operation === "classify_compose_route" && route) return {status: route};
+        if (request.operation === "review_selected_draft") return {status: retained};
         throw new Error("native health check unavailable");
       },
       onMessage: {addListener: listener => { receive = listener; }},
     },
   };
-  runInNewContext(source("background.js"), {
-    browser: api, URL, crypto: {randomUUID: () => String(++serial)}, Date: {now: () => tick},
+  let lastUrl;
+  const openTab = api.tabs.create;
+  api.tabs.create = async details => {
+    lastUrl = await openTab(details);
+    return lastUrl;
+  };
+  runInNewContext(source("local-draft.js") + "\n" + source("background.js"), {
+    browser: api, URL, btoa, crypto: {randomUUID: () => String(++serial)}, Date: {now: () => tick},
   });
   return {
     calls,
@@ -74,6 +94,8 @@ function background(initial, {allowCompose = true} = {}) {
     openedWindows,
     open: () => click({id: 7, windowId: 4}),
     compose: (id = 8) => clickCompose({id}),
+    send: (details = envelope, id = 8) => beforeSend?.({id}, details),
+    lastReview: () => lastUrl,
     grant: () => api.permissions.request({permissions: ["compose"]}),
     save: (messages, options = {}, id = 8) => save?.({id}, {mode: "draft", messages, ...options}),
     close,
@@ -83,18 +105,19 @@ function background(initial, {allowCompose = true} = {}) {
     },
     advance: milliseconds => { tick += milliseconds; },
     read: (url, sender = url) => receive({review: new URL(url).searchParams.get("review")}, {url: sender}),
+    allowOrdinary: url => receive({review: new URL(url).searchParams.get("review"), allowOrdinary: true}, {url}),
   };
 }
 
 async function preview(background, url, current, accountType = "none") {
   const elements = new Map();
-  for (const id of ["status", "send", "from", "to", "subject", "details", "saved-version"]) {
+  for (const id of ["status", "send", "from", "to", "subject", "details", "saved-version", "ordinary", "prefer-paired"]) {
     elements.set(id, {disabled: true, hidden: true, textContent: "",
       addEventListener(_, listener) { this.click = listener; }});
   }
   const lookedUp = [];
   const reviewed = [];
-  await runInNewContext(source("draft.mjs"), {
+  await runInNewContext(source("local-draft.js") + "\n" + source("draft.mjs"), {
     browser: {
       runtime: {
         getManifest: () => manifest,
@@ -105,6 +128,7 @@ async function preview(background, url, current, accountType = "none") {
         },
       },
       permissions: {request: background.grant},
+      storage: {local: {get: async () => ({preferPairedMail: false})}},
       accounts: {get: async () => ({type: accountType})},
       messages: {
         get: async id => { lookedUp.push(id); return current; },
@@ -137,6 +161,48 @@ test("startup probes only the registered native host without reading drafts", ()
   assert.deepEqual(state.native, [{host: "org.volparossa.peer_mail", version: 1,
     operation: "check_managed_health", addon_version: manifest.version}]);
   assert.deepEqual(state.calls, []);
+});
+
+test("Send with paired preference opens review for the saved draft and stops SMTP", async () => {
+  const state = background(null, {preferred: true});
+  await state.grant();
+  state.save([draft]);
+  assert.equal((await state.send()).cancel, true);
+  assert.equal(new URL(state.lastReview()).searchParams.get("compose"), "preferred");
+  assert.equal((await state.read(state.lastReview())).id, draft.id);
+  assert.equal((await state.send({...envelope, isModified: true})).cancel, true);
+  assert.equal(await state.read(state.lastReview()), undefined);
+  assert.equal(state.native.filter(call => call.operation === "send_selected_draft").length, 0);
+});
+
+test("ordinary permission expires and applies to one send from the same composer", async () => {
+  const state = background(null, {preferred: true});
+  await state.grant();
+  assert.equal((await state.send()).cancel, true);
+  state.advance(40_000);
+  assert.equal(await state.allowOrdinary(state.lastReview()), true);
+  state.advance(25_000);
+  assert.equal((await state.send(envelope, 9)).cancel, true);
+  assert.equal(await state.send(), undefined);
+  assert.equal((await state.send()).cancel, true);
+  assert.equal(await state.allowOrdinary(state.lastReview()), true);
+  state.advance(60_000);
+  assert.equal((await state.send()).cancel, true);
+});
+
+test("known ordinary or explicitly encrypted mail proceeds and unknown or retained routes stop", async () => {
+  for (const [options, expected] of [
+    [{preferred: true, route: "ordinary_mail_required"}, false],
+    [{preferred: true, route: "ordinary_mail_required", retained: "existing_selection"}, true],
+    [{preferred: true, route: null}, true],
+    [{preferred: false}, false],
+  ]) {
+    const state = background(null, options);
+    await state.grant();
+    state.save([draft]);
+    assert.equal((await state.send())?.cancel === true, expected);
+    assert.equal(await state.send({...envelope, selectedEncryptionTechnology: {encryptBody: true}}), undefined);
+  }
 });
 
 test("wrong pages cannot claim a review; its own page can only claim it once", async () => {

@@ -43,6 +43,14 @@ this add-on’s exact extension ID.
    For an address that needs ordinary mail, return to Thunderbird and choose
    that delivery yourself.
 
+Enable **Prefer paired delivery when I press Send** in the review to check for
+a paired address when you use Thunderbird's **Send** command. The local host
+checks the sender and recipient before the review uses a saved local draft.
+Thunderbird keeps its ordinary path for unpaired recipients, multiple
+recipients and messages with explicit OpenPGP or S/MIME settings. To send a
+paired message through your ordinary account before choosing custody, use
+**Allow ordinary send once**, then press **Send** in the same composer.
+
 Thunderbird’s local status flags, tags and draft bookkeeping stay on the sender.
 Private delivery requires the attached file itself. For a Filelink, detached or
 deleted attachment, attach the original file in Thunderbird and save the draft again.
