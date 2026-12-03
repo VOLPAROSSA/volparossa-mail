@@ -79,6 +79,38 @@ jobs:
           dpkg-deb -x ./*.deb package
           cmp package/usr/bin/Xvfb /usr/bin/Xvfb
 
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.19.0'
+
+      - name: Prepare the pinned Thunderbird and Linux package
+        run: |
+          mkdir -p build/paired-mail-linux
+          url=$(jq -er .runtime_inputs.distribution_url third_party/thunderbird-extension-smoke.json)
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 --output build/thunderbird.tar.xz "$url"
+          python3 -B scripts/peer_draft_install.py bundle build/volparossa-paired-mail-linux.tar.gz
+          (cd build && sha256sum volparossa-paired-mail-linux.tar.gz > volparossa-paired-mail-linux.tar.gz.sha256)
+          tar -xzf build/volparossa-paired-mail-linux.tar.gz -C build/paired-mail-linux
+
+      - name: Review a saved draft in native Thunderbird before building servers
+        run: |
+          python3 -B tests/peer_mail_namespace.py --compose-review \
+            --bundle-root build/paired-mail-linux --node "$(command -v node)" \
+            --thunderbird-archive build/thunderbird.tar.xz --xvfb /usr/bin/Xvfb \
+            > build/compose-review.json
+          jq -e '.saved_local_review and .returned_to_main_review and .unpaired_send_disabled' build/compose-review.json
+
+      - name: Keep the native draft review receipt
+        if: ${{ !cancelled() && hashFiles('build/compose-review.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: compose-review-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/compose-review.json
+            build/volparossa-paired-mail-linux.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Fetch pinned sources and compile Stalwart Community offline
         run: |
           python3 -B scripts/prepare_stalwart.py --fetch --output build/stalwart-0.16.24
@@ -89,8 +121,6 @@ jobs:
       - name: Open the delivered message in a fresh Thunderbird profile
         run: |
           archive="$PWD/build/thunderbird.tar.xz"
-          url=$(jq -er .runtime_inputs.distribution_url third_party/thunderbird-extension-smoke.json)
-          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 --output "$archive" "$url"
           xvfb_sha=$(sha256sum build/display/package/usr/bin/Xvfb | cut -d ' ' -f 1)
           python3 -B scripts/smoke_thunderbird_stalwart.py --inbox --execute \
             --thunderbird-archive "$archive" --xvfb /usr/bin/Xvfb --xvfb-sha256 "$xvfb_sha" \
@@ -101,10 +131,6 @@ jobs:
         run: |
           bash tests/owner_service_actions.sh "$PWD/build/stalwart-community/target/debug/stalwart" \
             "$(jq -er .sha256 build/compiled.json)" "$PWD/build/owner-inbox"
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24.19.0'
 
       - name: Check out the Core mailbox provider pair
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,12 +153,8 @@ jobs:
           mkdir "$RUNNER_TEMP/mail-core-pair"
           install -m 0555 target/debug/volparossa target/debug/examples/mailbox-provider-pair "$RUNNER_TEMP/mail-core-pair/"
 
-      - name: Build and unpack the Linux paired Mail package
+      - name: Install locked Signal runtime dependencies
         run: |
-          mkdir -p build/paired-mail-linux
-          python3 -B scripts/peer_draft_install.py bundle build/volparossa-paired-mail-linux.tar.gz
-          (cd build && sha256sum volparossa-paired-mail-linux.tar.gz > volparossa-paired-mail-linux.tar.gz.sha256)
-          tar -xzf build/volparossa-paired-mail-linux.tar.gz -C build/paired-mail-linux
           npm ci --prefix build/paired-mail-linux/integration/signal-mail --ignore-scripts --no-audit --no-fund
           (
             cd build/paired-mail-linux
@@ -175,7 +197,9 @@ jobs:
             and .ordinary_smtp.no_peer_delivery and .ordinary_smtp.message_bytes > 0
           ' build/owner-inbox/peer-compose.json
       - name: Export the proven Linux mailbox runtime for the routed Core trial
-        run: python3 -I -B scripts/export_mail_custody.py --modules build/paired-mail-linux/integration/signal-mail/node_modules
+        run: |
+          (cd build && sha256sum --strict --check volparossa-paired-mail-linux.tar.gz.sha256)
+          python3 -I -B scripts/export_mail_custody.py --modules build/paired-mail-linux/integration/signal-mail/node_modules
 
       - name: Keep the tested Linux paired Mail package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

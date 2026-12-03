@@ -39,6 +39,7 @@ from thunderbird_owner_inbox import PANE
 from thunderbird_composed_draft import SMTP_BODY, SMTP_SUBJECT, save_in_composer, send_in_composer
 
 ADDON = "volparossa-peer-draft@volparossa.local"
+ATTACHMENT = bytes.fromhex("000102030405feff")
 SENDER_PREFERENCES = PREFERENCES | {
     "mailnews.mark_message_read.auto": False,
     "mail.provider.suppress_dialog_on_startup": True,
@@ -154,7 +155,7 @@ def sender_ui(profile, *, manage_windows=False):
             assert client.wait(timeout=30) == 0
 
 
-def click_draft(driver, screen, source, compose):
+def install_paired_extension(driver):
     driver.command("Marionette:SetContext", value="chrome")
     wait_for(lambda: driver.chrome(PANE + "return !!pane?.folderPane"))
     user_manifests = Path(
@@ -168,21 +169,30 @@ def click_draft(driver, screen, source, compose):
     assert Path(registered).with_suffix(".node").resolve(strict=True) == Path(NODE)
     assert shutil.which("node") != NODE
     assert driver.command("Addon:Install", path="/opt/peer-draft.xpi", temporary=False) == ADDON
+    return str(user_manifests.relative_to(Path(os.environ["HOME"])))
+
+
+def review_unpaired_draft(driver, screen, uri, work):
+    unpaired_address = "unpaired@example.test"
+    unpaired = work / "unpaired.eml"
+    unpaired.write_bytes(MESSAGE.replace(b"Private peer acceptance", b"Unpaired review")
+        .replace(b"peer-test@example.test", b"unpaired-draft@example.test")
+        .replace(b"owner@volparossa.test", unpaired_address.encode()))
+    assert driver.chrome(CREATE, str(unpaired)) == uri
+    review(driver, screen, uri, "Unpaired review", "unpaired-draft@example.test",
+           after=UNPAIRED_REVIEW, recipient=unpaired_address, send_enabled=False)
+    close_review(driver)
+
+
+def click_draft(driver, screen, source, compose):
+    directory = install_paired_extension(driver)
     if compose:
         uri, original = save_in_composer(driver, screen, source)
     else:
         uri, original = driver.chrome(CREATE, str(source)), MESSAGE
     message_id = str(BytesParser(policy=policy.default).parsebytes(original)["Message-ID"]).strip("<>")
     if compose:
-        unpaired_address = "unpaired@example.test"
-        unpaired = source.parent / "unpaired.eml"
-        unpaired.write_bytes(MESSAGE.replace(b"Private peer acceptance", b"Unpaired review")
-            .replace(b"peer-test@example.test", b"unpaired-draft@example.test")
-            .replace(b"owner@volparossa.test", unpaired_address.encode()))
-        assert driver.chrome(CREATE, str(unpaired)) == uri
-        review(driver, screen, uri, "Unpaired review", "unpaired-draft@example.test",
-               after=UNPAIRED_REVIEW, recipient=unpaired_address, send_enabled=False)
-        close_review(driver)
+        review_unpaired_draft(driver, screen, uri, source.parent)
         # Native Filelink drafts can hold owner-side provider parameters on a MIME part.
         placeholder = source.parent / "filelink.eml"
         placeholder.write_bytes(MESSAGE.replace(b"Private peer acceptance", b"Filelink review")
@@ -201,7 +211,7 @@ def click_draft(driver, screen, source, compose):
         reject_draft(driver, screen, uri, large, "Size review", "size@example.test",
                      "The encrypted message exceeds 4 MiB. Reduce the message or its attachments and save the draft again.")
     review(driver, screen, uri, "Private peer acceptance", message_id)
-    return str(user_manifests.relative_to(Path(os.environ["HOME"]))), original, message_id, uri
+    return directory, original, message_id, uri
 
 
 def wait_for_custody(driver, home, work):
@@ -399,7 +409,7 @@ def receive_in_inbox(work, recipient_profile, invitation, core_message_id, fetch
         return displayed, ordinary
 
 
-def trial(work, compose):
+def prepare_sender_profile(work):
     home, profile, runtime = (work / name for name in ("home", "profile", "runtime"))
     for d in (home, profile, runtime):
         d.mkdir(mode=0o700)
@@ -419,9 +429,39 @@ def trial(work, compose):
     (profile / "user.js").write_text(
         "".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in SENDER_PREFERENCES.items())
     )
-    attachment = bytes.fromhex("000102030405feff")
+    return home, profile
+
+
+def compose_review(work):
+    home, profile = prepare_sender_profile(work)
+    owner = home / ".config/volparossa/mail"
+    pairing = owner / "test-peer"
+    pairing.mkdir(mode=0o700, parents=True)
+    (owner / "address-book.json").write_text(json.dumps({
+        "version": 1,
+        "address": "sender@example.test",
+        "contacts": [{
+            "address": "owner@volparossa.test",
+            "profile": str(pairing),
+            "peer_bundle_sha256": "a" * 64,
+            "core_owner_key": "b" * 64,
+            "invitation_hex": "00",
+            "core": {field: str(owner / field) for field in ("executable", "socket", "identity", "passphrase")},
+        }],
+    }))
+    attachment = work / "attachment.bin"
+    attachment.write_bytes(ATTACHMENT)
+    with sender_ui(profile, manage_windows=True) as (driver, screen):
+        install_paired_extension(driver)
+        uri, _ = save_in_composer(driver, screen, attachment)
+        review_unpaired_draft(driver, screen, uri, work)
+    return {"saved_local_review": True, "returned_to_main_review": True, "unpaired_send_disabled": True}
+
+
+def trial(work, compose):
+    home, profile = prepare_sender_profile(work)
     source = work / ("attachment.bin" if compose else "source.eml")
-    source.write_bytes(attachment if compose else MESSAGE)
+    source.write_bytes(ATTACHMENT if compose else MESSAGE)
     with offline_providers(work / "providers") as providers:
         recipient_profile = pair(work, providers)
 
@@ -476,7 +516,7 @@ def trial(work, compose):
         assert msg["Message-ID"] == f"<{message_id}>" and msg["Subject"] == "Private peer acceptance"
         parts = list(msg.iter_parts())
         assert "The recipient was offline." in parts[0].get_content()
-        assert parts[1].get_payload(decode=True) == attachment
+        assert parts[1].get_payload(decode=True) == ATTACHMENT
     return {
         "thunderbird": "157.0",
         "native_host_root": directory,
@@ -508,8 +548,12 @@ def trial(work, compose):
 if __name__ == "__main__":
     assert os.geteuid() != 0 and socket.if_nameindex() == [(1, "lo")]
     options = argparse.ArgumentParser()
-    options.add_argument("--compose", action="store_true")
+    mode = options.add_mutually_exclusive_group()
+    mode.add_argument("--compose", action="store_true")
+    mode.add_argument("--compose-review", action="store_true")
     args = options.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
-        print(json.dumps(trial(Path(tmp), args.compose), sort_keys=True))
+        work = Path(tmp)
+        receipt = compose_review(work) if args.compose_review else trial(work, args.compose)
+    print(json.dumps(receipt, sort_keys=True))
