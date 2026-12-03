@@ -15,6 +15,7 @@ on:
       - 'packaging/libsignal-license.json'
       - 'packaging/licenses/**'
       - 'packaging/volparossa-mail'
+      - 'packaging/org.volparossa.Mail.desktop'
       - 'packaging/README.md'
       - 'packaging/copyright'
       - 'scripts/peer_draft_install.py'
@@ -92,6 +93,9 @@ jobs:
           dpkg-deb --fsys-tarfile build/debian-output/first.deb \
             | tar -xOf - ./usr/share/doc/volparossa-mail/copyright | cmp - packaging/copyright
           dpkg-deb --fsys-tarfile build/debian-output/first.deb \
+            | tar -xOf - ./usr/share/applications/org.volparossa.Mail.desktop \
+            | cmp - packaging/org.volparossa.Mail.desktop
+          dpkg-deb --fsys-tarfile build/debian-output/first.deb \
             | tar -xOf - ./usr/lib/volparossa-mail/app/integration/signal-mail/node_modules/@signalapp/libsignal-client/LICENSE \
             | cmp - packaging/licenses/libsignal-0.100.0-AGPL-3.0.txt
           dpkg-deb --control build/debian-output/first.deb build/debian-output/control
@@ -101,7 +105,7 @@ jobs:
           test "$(dpkg-deb --field build/debian-output/first.deb Architecture)" = amd64
           dpkg-deb --field build/debian-output/first.deb Depends | grep -F 'volparossa-core-apps (= 1)'
           version=$(dpkg-deb --field build/debian-output/first.deb Version)
-          test "$version" = "$(jq -er .version extensions/volparossa-peer-draft/manifest.json)-2"
+          test "$version" = "$(jq -er .version extensions/volparossa-peer-draft/manifest.json)-3"
           target="volparossa-mail_${version}_amd64.deb"
           mv build/debian-output/first.deb "build/debian-output/$target"
           (cd build/debian-output && sha256sum "$target" > "$target.sha256")
@@ -119,12 +123,13 @@ jobs:
           FROM debian:13-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
           ARG RUNTIME_PACKAGES
           RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $RUNTIME_PACKAGES \
-              dbus-x11 xauth xvfb xdotool scrot \
+              dbus-x11 desktop-file-utils libglib2.0-bin xauth xvfb xdotool scrot \
               && rm -rf /var/lib/apt/lists/* \
               && useradd --create-home --uid 10001 --user-group mail-owner \
               && install -d -m 0700 -o mail-owner -g mail-owner /run/user/10001
           COPY mail.deb /tmp/mail.deb
-          RUN dpkg --unpack /tmp/mail.deb && rm /tmp/mail.deb
+          RUN dpkg --unpack /tmp/mail.deb && rm /tmp/mail.deb \
+              && desktop-file-validate /usr/share/applications/org.volparossa.Mail.desktop
           DOCKERFILE
       - name: Verify the shipped private runtimes without network access
         run: |
@@ -177,7 +182,7 @@ jobs:
             '{version:1, source_revision:$revision, package_sha256:$sha, package_bytes:$bytes,
               paired_archive_sha256:$paired, deterministic_rebuild:true, separate_private_runtimes:true,
               debian_13_runtime:true, node_version:"24.19.0", thunderbird_version:"157.0",
-              signal_import:true, explicit_profile_required:true, maintainer_scripts:false,
+              signal_import:true, explicit_profile_required:false, maintainer_scripts:false,
               copyright_retained:true,
               core_connection_verified:false, native_first_launch_verified:true}' \
             > build/debian-output/package-proof.json

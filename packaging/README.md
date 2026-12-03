@@ -23,12 +23,12 @@ python3 -B packaging/mail_debian.py --build \
   --thunderbird-archive "$INPUT/thunderbird.tar.xz" \
   --node-archive "$INPUT/node.tar.xz" \
   --npm-archives "$INPUT/npm" \
-  --output "$OUTPUT/volparossa-mail_0.1.7-2_amd64.deb" \
+  --output "$OUTPUT/volparossa-mail_0.1.7-3_amd64.deb" \
   --source-date-epoch "$SOURCE_DATE_EPOCH"
 ```
 
-The source XPI determines the application version. Debian revision `2`
-identifies the package with first-launch enrollment. The established paired archive retains its
+The source XPI determines the application version. Debian revision `3`
+includes the desktop entry and default profile. The established paired archive retains its
 original member inventory. The separate setup scripts are added during outer
 Debian packaging.
 
@@ -41,9 +41,11 @@ The locked libsignal npm archive omits its license text. The package supplies
 the unchanged upstream license from its exact release commit, records its
 source in `libsignal-license.json` and verifies that license before staging.
 
-The candidate has no maintainer scripts. Application first launch enrolls an
-explicitly selected fresh owner-private profile directory. A recorded profile
-can be opened again with its data preserved.
+The candidate has no maintainer scripts. Open **VOLPAROSSA Mail** from the
+desktop app menu or run `volparossa-mail`. The first launch creates and enrolls
+a private profile at `~/.local/share/volparossa-mail/profile`. Later launches
+reuse that profile. To select a different owner-private profile explicitly,
+pass its directory to the launcher.
 
 ```sh
 volparossa-mail --profile "$MAIL_PROFILE"
@@ -65,8 +67,8 @@ the recorded profile and exact native registration.
 
 To prepare the enrollment separately from application startup, use
 `volparossa-mail --profile "$MAIL_PROFILE" --prepare-only`. Its
-`state: prepared` result describes the local files and registration. The [package workflow](../.github/workflows/mail-debian-package.yml) separately runs
-the packaged launcher on a disposable Debian 13 X11 display with networking isolated.
+`state: prepared` result describes the local files and registration. The [package workflow](../.github/workflows/mail-debian-package.yml) opens the installed desktop entry through GIO
+on a disposable Debian 13 X11 display with networking isolated.
 It checks the visible private Thunderbird process, the active paired extension in
 the selected profile, the installed XPI bytes and the packaged native host registration.
 
