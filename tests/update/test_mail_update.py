@@ -47,7 +47,7 @@ class MailUpdate(unittest.TestCase):
                 archive.writestr(extra, b"unexpected")
         return memory.getvalue()
 
-    def stage_peer(self, payload, *, sha=None, ephemeral=False, origin_requests=0):
+    def stage_peer(self, payload, *, sha=None, ephemeral=False, receipt_overrides=None):
         peer = PeerFeed(self.root / "volparossa", self.root / "agent.sock",
                         None if ephemeral else self.root / "peer-cache", "c" * 64, 4)
         expected_cache = ["--ephemeral-cache"] if ephemeral else ["--cache", peer.cache]
@@ -69,8 +69,9 @@ class MailUpdate(unittest.TestCase):
                           origin_body_bytes=0, revision=4, bytes=len(payload),
                           sha256=sha or hashlib.sha256(payload).hexdigest())
             if ephemeral:
-                report.update(cache_only=False, origin_range_requests=origin_requests, peer_bytes=len(payload),
+                report.update(cache_only=False, origin_range_requests=0, peer_bytes=len(payload),
                               provider_peer_ids=["fixture-custody-peer"])
+            report.update(receipt_overrides or {})
             return subprocess.CompletedProcess(command, 0, stdout=json.dumps(report).encode())
 
         with patch("mail_update.subprocess.run", side_effect=core_receipt) as invoked:
@@ -89,12 +90,20 @@ class MailUpdate(unittest.TestCase):
         package = b"package signed for retrieval through the system Core agent"
         self.authority.publish(1, 1, package)
         archive = self.zip_feed()
-        with self.assertRaisesRegex(ReleaseError, "entirely from peers"):
-            self.stage_peer(archive, ephemeral=True, origin_requests=1)
-        self.assertFalse((self.state / "staged.json").exists())
+        invalid_receipts = ({"origin_range_requests": 1}, {"origin_range_requests": False}, {"origin_body_bytes": 0.0},
+                            {"cache_only": True}, {"peer_bytes": len(archive) - 1}, {"bytes": float(len(archive))},
+                            {"provider_peer_ids": "not-a-list"}, {"provider_peer_ids": [""]}, {"provider_peer_ids": []})
+        for overrides in invalid_receipts:
+            with self.subTest(receipt=overrides), self.assertRaisesRegex(ReleaseError, "entirely from peers"):
+                self.stage_peer(archive, ephemeral=True, receipt_overrides=overrides)
+            self.assertFalse((self.state / "staged.json").exists())
         staged = self.stage_peer(archive, ephemeral=True)
         self.assertEqual((self.state / (staged["sha256"] + ".tar.gz")).read_bytes(), package)
         self.assertEqual(list(self.state.glob("**/feed.zip")), [])
+
+    def test_ephemeral_core_download_cannot_reuse_a_cache(self):
+        with self.assertRaises(ReleaseError):
+            PeerFeed(self.root / "volparossa", self.root / "agent.sock", None, "c" * 64, 4, reuse_cache=True)
 
     def test_core_receipt_does_not_authorize_another_tuf_signer(self):
         self.authority.publish(1, 1, b"wrong Mail signer", target_signer=CryptoSigner.generate_ed25519())

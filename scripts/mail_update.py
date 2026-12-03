@@ -166,9 +166,15 @@ class PeerFeed:
                 or report.get("origin_authenticated") is not False or report.get("origin_body_bytes") != 0
                 or type(report.get("revision")) is not int or report["revision"] < self.min_revision):
             raise ReleaseError("Core returned a different Mail update feed")
-        if self.cache is None and (report.get("cache_only") is not False or report.get("origin_range_requests") != 0
-                or report.get("peer_bytes") != report.get("bytes") or not report.get("provider_peer_ids")):
-            raise ReleaseError("Core did not receive the ephemeral Mail feed entirely from peers")
+        if self.cache is None:
+            length = report.get("bytes")
+            counters = (report.get("origin_body_bytes"), report.get("origin_range_requests"), report.get("peer_bytes"))
+            providers = report.get("provider_peer_ids")
+            if (report.get("cache_only") is not False or type(length) is not int or not 0 < length <= MAX_FEED_BYTES
+                    or any(type(value) is not int for value in counters) or counters != (0, 0, length)
+                    or not isinstance(providers, list) or not 1 <= len(providers) <= 16
+                    or any(not isinstance(peer, str) or not 1 <= len(peer) <= 64 for peer in providers)):
+                raise ReleaseError("Core did not receive the ephemeral Mail feed entirely from peers")
         return report
 
 
