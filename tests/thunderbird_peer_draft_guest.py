@@ -54,6 +54,8 @@ UPGRADE_MESSAGE_ID = "mail-upgrade@example.test"
 PREVIOUS_PACKAGE = Path("/opt/previous-paired-mail")
 PREVIOUS_XPI = PREVIOUS_PACKAGE / "volparossa-peer-draft.xpi"
 CURRENT_XPI = Path("/opt/peer-draft.xpi")
+RECOVERY_XPI = Path("/opt/synthetic-recovery.xpi")
+MANAGED_POLICY = Path("/opt/thunderbird/distribution/policies.json")
 CREATE = """
 const {MailServices} = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
 let local;
@@ -439,8 +441,7 @@ def prepare_sender_profile(work):
     return home, profile
 
 
-def review_upgraded_draft(driver, screen, uri, version):
-    previous = version == "0.1.2"
+def review_upgraded_draft(driver, screen, uri, version, previous=False):
     review(driver, screen, uri, UPGRADE_SUBJECT, UPGRADE_MESSAGE_ID,
            after=ORIGINAL_REVIEW if previous else PAIRED_REVIEW,
            review_parameter="tab" if previous else "review")
@@ -454,6 +455,35 @@ def load_upgrade_addon(driver, path):
     assert driver.command("Addon:Install", path=str(path), temporary=False) == ADDON
 
 
+def addon_version(path):
+    with zipfile.ZipFile(path) as xpi:
+        return json.loads(xpi.read("manifest.json"))["version"]
+
+
+def set_managed_bundle(xpi):
+    settings = {"installation_mode": "normal_installed", "install_url": xpi.as_uri(), "updates_disabled": True}
+    candidate = MANAGED_POLICY.with_suffix(".tmp")
+    candidate.write_text(json.dumps({"policies": {"ExtensionSettings": {ADDON: settings}}}))
+    candidate.replace(MANAGED_POLICY)
+
+
+def verify_managed_bundle(driver, profile, xpi, version):
+    driver.command("Marionette:SetContext", value="chrome")
+    wait_for(lambda: driver.chrome(PANE + "return !!pane?.folderPane"))
+    assert driver.chrome("""
+        const settings = Services.policies.getExtensionSettings(arguments[0]);
+        return settings?.installation_mode === "normal_installed"
+            && (settings.install_url?.spec ?? settings.install_url) === arguments[1]
+            && settings.updates_disabled === true;
+    """, ADDON, xpi.as_uri())
+    wait_for(lambda: driver.chrome("""
+        const {AddonManager} = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+        return AddonManager.getAddonByID(arguments[0]).then(addon =>
+            addon?.isActive && addon.version === arguments[1]);
+    """, ADDON, version), 25)
+    assert (profile / "extensions" / (ADDON + ".xpi")).read_bytes() == xpi.read_bytes()
+
+
 def original_upgrade_draft(work, profile):
     draft = work / "upgrade.eml"
     draft.write_bytes(MESSAGE.replace(b"Private peer acceptance", UPGRADE_SUBJECT.encode())
@@ -461,11 +491,11 @@ def original_upgrade_draft(work, profile):
     with sender_ui(profile, manage_windows=True) as (driver, screen):
         load_upgrade_addon(driver, PREVIOUS_XPI)
         uri = driver.chrome(CREATE, str(draft))
-        review_upgraded_draft(driver, screen, uri, "0.1.2")
+        review_upgraded_draft(driver, screen, uri, "0.1.2", previous=True)
     return uri
 
 
-def compose_review(work, upgrade=False):
+def compose_review(work, upgrade=False, managed_upgrade=False):
     home, profile = prepare_sender_profile(work)
     owner = home / ".config/volparossa/mail"
     pairing = owner / "test-peer"
@@ -502,12 +532,16 @@ def compose_review(work, upgrade=False):
                        check=True, stdout=subprocess.DEVNULL, timeout=10)
         assert json.loads(manifest.read_bytes())["path"] == str(ROOT / "integration/peer-mail/thunderbird-host.py")
         assert runtime.readlink() == original_binding
+        if managed_upgrade:
+            set_managed_bundle(CURRENT_XPI)
     with sender_ui(profile, manage_windows=True) as (driver, screen):
         if upgrade:
-            with zipfile.ZipFile(CURRENT_XPI) as xpi:
-                version = json.loads(xpi.read("manifest.json"))["version"]
+            version = addon_version(CURRENT_XPI)
             assert version != "0.1.2"
-            load_upgrade_addon(driver, CURRENT_XPI)
+            if managed_upgrade:
+                verify_managed_bundle(driver, profile, CURRENT_XPI, version)
+            else:
+                load_upgrade_addon(driver, CURRENT_XPI)
             review_upgraded_draft(driver, screen, upgrade_uri, version)
         else:
             install_paired_extension(driver)
@@ -517,13 +551,25 @@ def compose_review(work, upgrade=False):
     if upgrade:
         subprocess.run(installer + ["restore-host", "--backup", backup],
                        check=True, stdout=subprocess.DEVNULL, timeout=10)
+        recovered_version = "0.1.2"
+        if managed_upgrade:
+            recovered_version = addon_version(RECOVERY_XPI)
+            set_managed_bundle(RECOVERY_XPI)
         with sender_ui(profile, manage_windows=True) as (driver, screen):
-            load_upgrade_addon(driver, PREVIOUS_XPI)
-            review_upgraded_draft(driver, screen, upgrade_uri, "0.1.2")
+            if managed_upgrade:
+                verify_managed_bundle(driver, profile, RECOVERY_XPI, recovered_version)
+                assert driver.chrome("return Services.vc.compare(arguments[0], arguments[1]) > 0;",
+                                     recovered_version, version)
+            else:
+                load_upgrade_addon(driver, PREVIOUS_XPI)
+            review_upgraded_draft(driver, screen, upgrade_uri, recovered_version, previous=True)
         assert manifest.read_bytes() == original_manifest and runtime.readlink() == original_binding
         assert unrelated.read_bytes() == b"synthetic unrelated registration"
         assert (owner / "address-book.json").read_bytes() == private_before
-        receipt["upgrade_and_rollback_preserved_draft"] = True
+        if managed_upgrade:
+            receipt.update(policy_installed_exact_xpi=True, higher_version_recovery_preserved_draft=True)
+        else:
+            receipt["upgrade_and_rollback_preserved_draft"] = True
     return receipt
 
 
@@ -621,11 +667,15 @@ if __name__ == "__main__":
     mode.add_argument("--compose", action="store_true")
     mode.add_argument("--compose-review", action="store_true")
     options.add_argument("--upgrade", action="store_true")
+    options.add_argument("--managed-upgrade", action="store_true")
     args = options.parse_args()
     if args.upgrade and not args.compose_review:
         options.error("--upgrade requires --compose-review")
+    if args.managed_upgrade and not args.upgrade:
+        options.error("--managed-upgrade requires --upgrade")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         work = Path(tmp)
-        receipt = compose_review(work, args.upgrade) if args.compose_review else trial(work, args.compose)
+        receipt = (compose_review(work, args.upgrade, args.managed_upgrade)
+                   if args.compose_review else trial(work, args.compose))
     print(json.dumps(receipt, sort_keys=True))

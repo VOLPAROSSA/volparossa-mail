@@ -108,6 +108,15 @@ jobs:
           jq -e '.saved_local_review and .returned_to_main_review and .unpaired_send_disabled
             and .upgrade_and_rollback_preserved_draft' build/compose-review.json
 
+      - name: Verify local Thunderbird policy upgrade and forward recovery
+        run: |
+          python3 -B tests/peer_mail_namespace.py --compose-review --managed-upgrade \
+            --bundle-root build/paired-mail-linux --node "$(command -v node)" \
+            --upgrade-from build/previous-paired-mail \
+            --thunderbird-archive build/thunderbird.tar.xz --xvfb /usr/bin/Xvfb \
+            > build/managed-upgrade.json
+          jq -e '.policy_installed_exact_xpi and .higher_version_recovery_preserved_draft' build/managed-upgrade.json
+
       - name: Keep the native draft review receipt
         if: ${{ !cancelled() && hashFiles('build/compose-review.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -115,6 +124,7 @@ jobs:
           name: compose-review-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             build/compose-review.json
+            build/managed-upgrade.json
             build/volparossa-paired-mail-linux.tar.gz.sha256
           if-no-files-found: error
           retention-days: 14
