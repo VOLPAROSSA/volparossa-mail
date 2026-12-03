@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - '.github/actions/mail-update-runtime/action.yml'
       - '.github/workflows/mail-update.yml'
       - 'scripts/mail_update.py'
       - 'scripts/mail_managed_install.py'
@@ -12,6 +13,7 @@ on:
   push:
     branches: [main]
     paths:
+      - '.github/actions/mail-update-runtime/action.yml'
       - '.github/workflows/mail-update.yml'
       - 'scripts/mail_update.py'
       - 'scripts/mail_managed_install.py'
@@ -36,16 +38,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12.14'
-      - name: Fetch and verify the pinned binary dependencies
-        run: |
-          python -m pip download --only-binary=:all: --require-hashes \
-            --dest "$RUNNER_TEMP/mail-update-wheels" -r tests/update/requirements.txt
+      - id: update-runtime
+        uses: ./.github/actions/mail-update-runtime
       - name: Verify release authority and stage the exact bytes with no network
+        env:
+          UPDATE_PYTHON: ${{ steps.update-runtime.outputs.python }}
         run: |
-          python -m venv "$RUNNER_TEMP/mail-update"
-          python="$RUNNER_TEMP/mail-update/bin/python"
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
-            "$python" -m pip install --no-index --only-binary=:all: --require-hashes \
-            --find-links "$RUNNER_TEMP/mail-update-wheels" -r tests/update/requirements.txt
-          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
-            "$python" -I -B -m unittest discover -s tests/update -v
+            "$UPDATE_PYTHON" -I -B -m unittest discover -s tests/update -v

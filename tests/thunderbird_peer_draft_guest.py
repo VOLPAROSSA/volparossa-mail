@@ -481,7 +481,9 @@ def verify_managed_bundle(driver, profile, xpi, version):
         return AddonManager.getAddonByID(arguments[0]).then(addon =>
             addon?.isActive && addon.version === arguments[1]);
     """, ADDON, version), 25)
-    assert (profile / "extensions" / (ADDON + ".xpi")).read_bytes() == xpi.read_bytes()
+    installed = (profile / "extensions" / (ADDON + ".xpi")).read_bytes()
+    assert installed == xpi.read_bytes()
+    return digest(installed)
 
 
 def original_upgrade_draft(work, profile):
@@ -539,7 +541,7 @@ def compose_review(work, upgrade=False, managed_upgrade=False):
             version = addon_version(CURRENT_XPI)
             assert version != "0.1.2"
             if managed_upgrade:
-                verify_managed_bundle(driver, profile, CURRENT_XPI, version)
+                installed_xpi_sha = verify_managed_bundle(driver, profile, CURRENT_XPI, version)
             else:
                 load_upgrade_addon(driver, CURRENT_XPI)
             review_upgraded_draft(driver, screen, upgrade_uri, version)
@@ -567,7 +569,10 @@ def compose_review(work, upgrade=False, managed_upgrade=False):
         assert unrelated.read_bytes() == b"synthetic unrelated registration"
         assert (owner / "address-book.json").read_bytes() == private_before
         if managed_upgrade:
-            receipt.update(policy_installed_exact_xpi=True, higher_version_recovery_preserved_draft=True)
+            receipt.update(
+                policy_installed_exact_xpi=True, policy_installed_xpi_sha256=installed_xpi_sha,
+                higher_version_recovery_preserved_draft=True,
+            )
         else:
             receipt["upgrade_and_rollback_preserved_draft"] = True
     return receipt
