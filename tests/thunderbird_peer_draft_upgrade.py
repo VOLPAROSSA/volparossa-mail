@@ -14,6 +14,7 @@ from public_ai_thunderbird import PREFERENCES, ROOT, stage_thunderbird
 from smoke_thunderbird_stalwart import port_open, retire
 from thunderbird_import_ui import Display, Marionette, wait_for
 from thunderbird_peer_draft_guest import ADDON, CREATE, PANE, close_review
+from thunderbird_peer_draft_selection import check_selection
 from thunderbird_peer_draft_visual import OLD_REVIEW, RETAINED_REVIEW, fixtures, open_review, review_state, seed
 
 HOST = "org.volparossa.peer_mail"
@@ -60,14 +61,17 @@ def review_install(work: Path, env: dict, bundle: Path, version: str, expected: 
                 finally:
                     display.x.XCloseDisplay(display.display)
                 uri = driver.chrome(CREATE, str(path))
-            open_review(driver, uri, message_id)
+            if version == "0.1.4":
+                check_selection(driver, *draft, expected, uri=uri, clear_on_open=False)
+            else:
+                open_review(driver, uri, message_id)
             def reached():
                 state = review_state(driver)
                 return state if state is not None and state["status"] == expected else None
             result = wait_for(reached)
             assert result["subject"] == subject and not result["disabled"], result
             assert driver.page("return (window.wrappedJSObject?.browser || globalThis.browser).runtime.getManifest().version") == version
-            button = "Check private delivery" if version == "0.1.3" else "Send privately"
+            button = "Check private delivery" if version == "0.1.4" else "Send privately"
             assert driver.page('return document.getElementById("send").textContent') == button
             close_review(driver)
             driver.command("Marionette:Quit", flags=["eAttemptQuit"])
@@ -119,7 +123,7 @@ def trial(args) -> dict:
             register(new, node, env, manifest)
             assert backup.read_bytes() == registered_before
             print("Checking upgraded package with existing draft", flush=True, file=sys.stderr)
-            assert review_install(work, env, new, "0.1.3", RETAINED_REVIEW, draft, uri) == uri
+            assert review_install(work, env, new, "0.1.4", RETAINED_REVIEW, draft, uri) == uri
             manifest.rename(backup.with_name("candidate.json"))
             backup.rename(manifest)
             assert manifest.read_bytes() == registered_before
@@ -129,7 +133,7 @@ def trial(args) -> dict:
         assert unrelated.read_bytes() == b"synthetic unrelated registration"
         assert manifest.with_suffix(".node").resolve(strict=True) == node
     assert not work.exists()
-    return {"passed": True, "old_version": "0.1.2", "new_version": "0.1.3", "rolled_back_to": "0.1.2",
+    return {"passed": True, "old_version": "0.1.2", "new_version": "0.1.4", "rolled_back_to": "0.1.2",
             "same_profile_and_draft": True, "paired_registration_restored": True, "state_bytes_preserved": True,
             "existing_selection_recognized": True, "unrelated_registration_preserved": True,
             "native_node_binding_preserved": True, "profile_removed": True}

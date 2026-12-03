@@ -3,8 +3,8 @@ name: Native Thunderbird public AI add-on
 on:
   workflow_dispatch:
     inputs:
-      paired_selection_only:
-        description: Compare paired Mail selection loss in native Thunderbird
+      paired_release_only:
+        description: Verify the paired Mail upgrade, rollback and coexistence with public AI
         type: boolean
         default: false
   workflow_call:
@@ -35,7 +35,7 @@ concurrency:
 
 jobs:
   native-public-ai:
-    if: github.event_name != 'workflow_dispatch' || !inputs.paired_selection_only
+    if: github.event_name != 'workflow_dispatch' || !inputs.paired_release_only
     runs-on: ubuntu-22.04
     timeout-minutes: 12
     steps:
@@ -97,8 +97,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  paired-draft-selection:
-    if: github.event_name == 'workflow_dispatch' && inputs.paired_selection_only
+  paired-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.paired_release_only
     runs-on: ubuntu-22.04
     timeout-minutes: 12
     steps:
@@ -109,46 +109,63 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12.14'
-      - name: Check out the exact tested paired Mail 0.1.3 baseline
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: c06b9f36395f597fa6a1671bbe2b604c014f3383
-          path: build/paired-selection-baseline
-          persist-credentials: false
       - id: archive
         uses: VOLPAROSSA/.github/actions/ubuntu-archive@0b26926c9893b01713aded0d331efb1333ddf0c0
-      - name: Verify the two paired packages and the disposable browser inputs
+      - name: Check the published baseline and both candidate packages
         env:
           ARCHIVE_CONFIG: ${{ steps.archive.outputs.config }}
         run: |
           sudo apt-get -c "$ARCHIVE_CONFIG" install -y --no-install-recommends \
             xvfb x11-utils x11-xkb-utils dbus-x11 fonts-dejavu-core libgtk-3-0 libasound2 libdbus-glib-1-2 libxtst6
-          mkdir -p build/paired-visual/before build/paired-visual/after
+          mkdir -p build/paired-release/{before,after,ai}
           url=$(jq -er .runtime_inputs.distribution_url third_party/thunderbird-extension-smoke.json)
           curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
-            --output build/paired-visual/thunderbird.tar.xz "$url"
-          python3 -B build/paired-selection-baseline/scripts/peer_draft_install.py bundle build/paired-visual/before.tar.gz
-          python3 -B scripts/peer_draft_install.py bundle build/paired-visual/after.tar.gz
-          cd build/paired-visual
-          printf '%s\n' 'ce2195ca1e39dcc9522a1cdb410f7aaa05b525f7d6f9714c8c691a74978ab1e1  before.tar.gz' \
-            | tee packages.sha256 | sha256sum --check
-          sha256sum after.tar.gz >> packages.sha256
+            --output build/paired-release/thunderbird.tar.xz "$url"
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
+            --max-filesize 131072 --max-time 60 --output build/paired-release/before.tar.gz \
+            https://github.com/VOLPAROSSA/volparossa-mail/releases/download/v0.1.2-alpha.1/volparossa-paired-mail-linux.tar.gz
+          python3 -B scripts/peer_draft_install.py bundle build/paired-release/after.tar.gz
+          python3 -B scripts/public_compute_install.py bundle build/paired-release/ai.tar.gz
+          cd build/paired-release
+          printf '%s\n' \
+            '2a3a515d6ca88307184b32bd6db98fb17328ed1c1cb8b3df611f7f8bddf29d89  before.tar.gz' \
+            'f39739b4cb68009e9dceece798e9d9f8f5d20424ba7a49f3ec548d8d36b20b34  after.tar.gz' \
+            'f3f3c74bc895ea4b00b6c7040bb7bcdf60003b0909fa1938a8f8ad4351de1db4  ai.tar.gz' > packages.sha256
+          sha256sum --strict --check packages.sha256
           tar -xzf before.tar.gz -C before
           tar -xzf after.tar.gz -C after
-      - name: Reproduce native selection loss before and after the change
+          tar -xzf ai.tar.gz -C ai
+      - name: Verify upgrade and rollback in the same Thunderbird profile
         run: |
           sudo unshare --net -- sh -eu -c 'ip link set dev lo up; exec setpriv "$@"' sh \
             --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
-            "$(command -v python3)" -B tests/thunderbird_peer_draft_selection.py \
-            --archive build/paired-visual/thunderbird.tar.xz --before build/paired-visual/before \
-            --after build/paired-visual/after --node "$(command -v node)" > build/paired-visual/selection.json
-          jq -e 'select(.passed and .old_review_lost_selection and .new_review_kept_original_selection)' build/paired-visual/selection.json
+            "$(command -v python3)" -B tests/thunderbird_peer_draft_upgrade.py \
+            --archive build/paired-release/thunderbird.tar.xz --before build/paired-release/before \
+            --after build/paired-release/after --node "$(command -v node)" > build/paired-release/upgrade.json
+          jq -e '.passed and .old_version == "0.1.2" and .new_version == "0.1.4" and .rolled_back_to == "0.1.2"
+            and .same_profile_and_draft and .paired_registration_restored and .state_bytes_preserved
+            and .existing_selection_recognized and .unrelated_registration_preserved
+            and .native_node_binding_preserved and .profile_removed' build/paired-release/upgrade.json
+      - name: Verify native public AI alongside the candidate paired Mail package
+        run: |
+          sudo unshare --net -- sh -eu -c 'ip link set dev lo up; exec setpriv "$@"' sh \
+            --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+            "$(command -v python3)" -B tests/public_ai_thunderbird.py \
+            --archive build/paired-release/thunderbird.tar.xz --bundle-root build/paired-release/ai \
+            --paired-bundle-root build/paired-release/after --paired-node "$(command -v node)" \
+            > build/paired-release/coexistence.json
+          cd build/paired-release
+          sha256sum --strict --check packages.sha256
+          jq -e '.passed and .installed_from_bundle and .no_unapproved_connection and .native_answer and .native_cancel
+            and .profile_removed and .real_peer_execution == false
+            and .paired_addon_coexists and .paired_native_registration_preserved' coexistence.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: paired-draft-selection-${{ github.run_id }}
+          name: paired-draft-release-${{ github.run_id }}
           path: |
-            build/paired-visual/packages.sha256
-            build/paired-visual/selection.json
+            build/paired-release/packages.sha256
+            build/paired-release/upgrade.json
+            build/paired-release/coexistence.json
           if-no-files-found: warn
           retention-days: 14

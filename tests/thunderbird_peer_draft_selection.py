@@ -11,14 +11,14 @@ from public_ai_thunderbird import PREFERENCES, ROOT, stage_thunderbird
 from smoke_thunderbird_stalwart import port_open
 from thunderbird_import_ui import Display, Marionette, wait_for
 from thunderbird_peer_draft_guest import ADDON, CREATE, PANE, PAIRED_REVIEW
-from thunderbird_peer_draft_upgrade import HOST, launch, register
 from thunderbird_peer_draft_visual import fixtures, review_state, seed
 
 SELECT_PROMPT = "Select one saved draft in the Drafts folder under Local Folders."
 
 
-def check_selection(driver, path, subject, message_id, expected):
-    uri = driver.chrome(CREATE, str(path))
+def check_selection(driver, path, subject, message_id, expected, *, uri=None, clear_on_open=True):
+    if uri is None:
+        uri = driver.chrome(CREATE, str(path))
     driver.chrome(PANE + "pane.displayFolder(arguments[0])", uri)
     tab, message = wait_for(lambda: driver.chrome(PANE + """
         const [uri, messageId, addon] = arguments;
@@ -43,38 +43,44 @@ def check_selection(driver, path, subject, message_id, expected):
         });
     """, tab, message) == [message]
     assert driver.chrome("""
-        const [addon, tab, messageId] = arguments;
+        const [addon, tab, messageId, clearOnOpen] = arguments;
         const {ExtensionParent} = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
         const extension = ExtensionParent.GlobalManager.getExtension(addon);
         const original = extension.tabManager.get(tab).nativeTab;
         const mail = document.getElementById("tabmail");
+        const bootstrap = mail.currentTabInfo;
         mail.switchToTab(original);
+        if (bootstrap !== original) mail.closeTab(bootstrap);
         const pane = mail.currentAbout3Pane;
         if (pane.gDBView.hdrForFirstSelectedMessage?.messageId !== messageId) return false;
-        const open = mail.openTab;
-        mail.openTab = function(mode, ...options) {
-            mail.openTab = open;
-            pane.threadTree.selectedIndex = -1;
-            pane.gDBView.selection?.clearSelection?.();
-            return open.call(mail, mode, ...options);
-        };
+        if (clearOnOpen) {
+            const open = mail.openTab;
+            mail.openTab = function(mode, ...options) {
+                mail.openTab = open;
+                pane.threadTree.selectedIndex = -1;
+                pane.gDBView.selection?.clearSelection?.();
+                return open.call(mail, mode, ...options);
+            };
+        }
         document.querySelector("button[extension='" + addon + "']").click();
         return true;
-    """, ADDON, tab, message_id)
+    """, ADDON, tab, message_id, clear_on_open)
     wait_for(lambda: driver.chrome("""
         const uri = document.getElementById("tabmail").currentTabInfo?.browser?.currentURI.spec;
         return uri?.startsWith("moz-extension:") && new URL(uri).search.length > 1;
     """))
-    assert driver.page("""
-        const api = window.wrappedJSObject?.browser || globalThis.browser;
-        return api.mailTabs.getSelectedMessages(arguments[0]).then(list => list.messages.length);
-    """, tab) == 0
+    if clear_on_open:
+        assert driver.page("""
+            const api = window.wrappedJSObject?.browser || globalThis.browser;
+            return api.mailTabs.getSelectedMessages(arguments[0]).then(list => list.messages.length);
+        """, tab) == 0
     state = wait_for(lambda: result if (result := review_state(driver)) and result["status"] == expected else None)
     assert state["disabled"] == (expected == SELECT_PROMPT), state
     assert state["subject"] == ("" if expected == SELECT_PROMPT else subject), state
 
 
 def run(work, bundle, node, arm):
+    from thunderbird_peer_draft_upgrade import HOST, launch, register
     profile, runtime, home = (work / f"{arm}-{part}" for part in ("profile", "runtime", "home"))
     for path in (profile, runtime, home):
         path.mkdir(mode=0o700)
@@ -112,6 +118,7 @@ if __name__ == "__main__":
     for param in ("archive", "before", "after", "node"):
         parser.add_argument("--" + param, type=Path, required=True)
     args = parser.parse_args()
+    from thunderbird_peer_draft_upgrade import launch
     assert os.geteuid() != 0 and socket.if_nameindex() == [(1, "lo")]
     os.umask(0o077)
     os.environ["DISPLAY"] = ":143"
