@@ -14,17 +14,17 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from smoke_thunderbird_stalwart import PREFERENCES, port_open, retire, stage_thunderbird
-from thunderbird_composed_draft import (COMPOSE, COMPOSE_WINDOW, FOLDER, SAVED_VERSION,
-    allow_compose_review, click_compose_review, wait_compose_review)
+from thunderbird_composed_draft import (COMPOSE, COMPOSE_WINDOW, FOLDER, REVIEW_WINDOW, SAVED_VERSION,
+    allow_compose_review, click_compose_review, compose_review_page, wait_compose_review)
 from thunderbird_import_ui import Display, Marionette, wait_for
 
 ADDON = "volparossa-peer-draft@volparossa.local"
 PAIRED = "The recipient is paired. Send this saved version, including its attachments, into private custody."
 
-SNAPSHOT = """
+SNAPSHOT = REVIEW_WINDOW + """
 const [theme,height,compose] = arguments;
 const g=compose ? Services.wm.getMostRecentWindow("msgcompose").browsingContext.currentWindowGlobal
-                : document.getElementById("tabmail").currentTabInfo.browser.browsingContext.currentWindowGlobal;
+                : review.document.getElementById("tabmail").currentTabInfo.browser.browsingContext.currentWindowGlobal;
 const width=compose ? Services.wm.getMostRecentWindow("msgcompose").innerWidth : arguments[3];
 return g.drawSnapshot(new DOMRect(0,0,width,height),1,theme==="dark"?"#1c1b22":"#ffffff").then(bitmap=>{
   const c=document.createElementNS("http://www.w3.org/1999/xhtml","canvas");
@@ -116,16 +116,16 @@ def observe(driver, screen, work, arm, theme, output):
     try:
         allow_compose_review(driver, screen)
     except TimeoutError:
-        phase = driver.chrome(COMPOSE_WINDOW + """
-            const n=document.getElementById("addon-webext-permissions-notification");
-            const t=document.getElementById("tabmail")?.currentTabInfo?.browser?.currentURI.spec;
+        phase = driver.chrome(COMPOSE_WINDOW + REVIEW_WINDOW + """
+            const n=review?.document.getElementById("addon-webext-permissions-notification");
+            const t=review?.document.getElementById("tabmail")?.currentTabInfo?.browser?.currentURI.spec;
             const top=Services.focus.activeWindow;
             const messages=Services.console.getMessageArray().map(entry=>entry.message||"");
             const {ExtensionParent}=ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
             const ext=ExtensionParent.GlobalManager.getExtension(arguments[0]);
             return {present:!!n, visible:!!n?.getBoundingClientRect().width, label:n?.getAttribute("buttonlabel")||"",
                 route:t?.startsWith("moz-extension:") ? new URL(t).searchParams.get("compose") : null,
-                composePermission:ext.hasPermission("compose"), focusedComposer:top===w, focusedMail:top===window,
+                composePermission:ext.hasPermission("compose"), focusedComposer:top===w, focusedMail:top===review,
                 userGestureError:messages.some(msg=>/user gesture|user input handler/i.test(msg))};
         """, ADDON)
         print(json.dumps(phase, sort_keys=True), file=sys.stderr, flush=True)
@@ -138,20 +138,22 @@ def observe(driver, screen, work, arm, theme, output):
     click_compose_review(driver, screen)
     wait_compose_review(driver)
     print(arm, theme, "review", file=sys.stderr, flush=True)
-    wait_for(lambda: driver.page('return document.getElementById("status").textContent') == PAIRED)
-    assert driver.page('return document.getElementById("saved-version").textContent') == SAVED_VERSION
+    wait_for(lambda: compose_review_page(driver, 'return document.getElementById("status").textContent') == PAIRED)
+    assert compose_review_page(driver, 'return document.getElementById("saved-version").textContent') == SAVED_VERSION
+    driver.chrome(REVIEW_WINDOW + "review.resizeTo(1520,890); review.moveTo(20,25);")
     for width in (390, 1440):
-        driver.chrome("""
-            const b=document.getElementById("tabmail").currentTabInfo.browser;
+        driver.chrome(REVIEW_WINDOW + """
+            const b=review.document.getElementById("tabmail").currentTabInfo.browser;
             for(const p of ["width","min-width","max-width"]) b.style.setProperty(p,arguments[0]+"px","important");
         """, width)
-        wait_for(lambda: driver.page("return innerWidth") == width)
-        assert driver.page("""
+        wait_for(lambda: compose_review_page(driver, "return innerWidth") == width)
+        assert compose_review_page(driver, """
             const send=document.getElementById("send");
             const note=document.getElementById("saved-version");
             return document.documentElement.scrollWidth===innerWidth && !send.disabled && !note.hidden
-                && send.getBoundingClientRect().bottom<420;
-        """)
+                && send.getBoundingClientRect().bottom<420
+                && matchMedia("(prefers-color-scheme: dark)").matches===arguments[0];
+        """, theme == "dark")
         name = f"saved-review-{width}-{theme}-after"
         result[name] = emit(driver, output, name, theme, width=width)
     return result
