@@ -244,7 +244,7 @@ def close_review(driver):
 
 
 def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
-           recipient="owner@volparossa.test", send_enabled=True):
+           recipient="owner@volparossa.test", send_enabled=True, open_with_pointer=True):
     driver.chrome(PANE + "pane.displayFolder(arguments[0])", uri)
     coords = wait_for(
         lambda: driver.chrome(
@@ -266,7 +266,11 @@ def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
             PANE + 'return pane.gDBView?.hdrForFirstSelectedMessage?.messageId===arguments[0]', message_id
         )
     )
-    screen.click(*driver.chrome(CENTER, f"button[extension='{ADDON}']"))
+    toolbar = f"button[extension='{ADDON}']"
+    if open_with_pointer:
+        screen.click(*driver.chrome(CENTER, toolbar))
+    else:
+        driver.chrome("document.querySelector(arguments[0]).click()", toolbar)
     wait_for(
         lambda: driver.chrome(
             "return document.getElementById('tabmail')?.currentTabInfo?.browser?"

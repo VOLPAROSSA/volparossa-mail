@@ -150,8 +150,6 @@ def browser(work: Path, bundle: Path, node: Path, theme: str, version: str, outp
             capabilities = driver.command("WebDriver:NewSession", capabilities={"alwaysMatch": {}})["capabilities"]
             assert capabilities["browserVersion"] == "157.0" and capabilities["moz:buildID"] == "20260928193122"
             driver.command("Marionette:SetContext", value="chrome")
-            panel_prefs = 'window.moveTo(0,0); window.resizeTo(1500,800);'
-            driver.chrome(panel_prefs)
             assert driver.command("Addon:Install", path=str(bundle / "volparossa-peer-draft.xpi"),
                                   temporary=False) == ADDON
             display = Display()
@@ -168,7 +166,8 @@ def browser(work: Path, bundle: Path, node: Path, theme: str, version: str, outp
                     (home / ".mozilla/native-messaging-hosts/org.volparossa.peer_mail.json").unlink()
                 review(driver, display, uri, subject, message_id,
                        after=OLD_REVIEW if version == "before" else status, recipient=recipient,
-                       send_enabled=True if version == "before" else enabled)
+                       send_enabled=True if version == "before" else enabled, open_with_pointer=False)
+                driver.chrome("window.moveTo(0, 0); window.resizeTo(1500, 800);")
                 for width in WIDTHS:
                     name_png = f"{name}-{width}-{theme}-{version}.png"
                     observations[name_png] = capture(driver, width, theme, output / name_png)
