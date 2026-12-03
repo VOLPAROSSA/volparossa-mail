@@ -19,7 +19,9 @@ if __name__ == "__main__":
 
 from mail_core_setup import private_parent
 from mail_managed_install import idle_profile
-from peer_draft_install import ADDON_ID, HOST_MEMBER, ROOT, XPI_NAME, check_update_xpi, read_owner_file, write_record
+from peer_draft_install import (
+    ADDON_ID, HOST_MEMBER, ROOT, XPI_NAME, check_update_xpi, owner_directory, read_owner_file, write_record,
+)
 
 PREFERENCE: Final = b'user_pref("toolkit.policies.perUserDir", true);\n'
 RECORD: Final = "enrollment.json"
@@ -66,6 +68,23 @@ class FirstLaunch:
         settings = {"installation_mode": "normal_installed",
                     "install_url": (self.application / XPI_NAME).as_uri(), "updates_disabled": True}
         return json.dumps({"policies": {"ExtensionSettings": {ADDON_ID: settings}}}, sort_keys=True).encode("ascii")
+
+
+def default_profile() -> Path:
+    home = Path.home()
+    if not home.is_absolute() or home.resolve(strict=True) != home:
+        raise FirstLaunchError("home_directory_unsafe")
+    private_parent(home, private=False)
+    directory = home
+    for name in (".local", "share"):
+        directory /= name
+        directory.mkdir(mode=0o700, exist_ok=True)
+        owner_directory(directory)
+    for name in ("volparossa-mail", "profile"):
+        directory /= name
+        directory.mkdir(mode=0o700, exist_ok=True)
+        owner_directory(directory, private=True)
+    return directory
 
 
 def plan(profile: Path, application: Path, runtime: Path) -> FirstLaunch:
@@ -208,14 +227,16 @@ def prepare(selection: FirstLaunch) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Prepare and open the package-owned Mail profile")
-    parser.add_argument("--profile", required=True, type=Path)
+    parser.add_argument("--profile", type=Path,
+                        help="Use an explicit owner-private profile instead of the default profile")
     parser.add_argument("--prepare-only", action="store_true")
     args = parser.parse_args()
     if sys.platform != "linux" or os.getuid() == 0 or os.getuid() != os.geteuid():
         parser.error("run Mail from an ordinary Linux desktop account")
     os.umask(0o077)
     try:
-        selection = plan(args.profile, ROOT, Path("/run/user") / str(os.getuid()))
+        profile = args.profile if args.profile is not None else default_profile()
+        selection = plan(profile, ROOT, Path("/run/user") / str(os.getuid()))
         prepare(selection)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, "Mail first launch refused: " + str(error) + "\n")

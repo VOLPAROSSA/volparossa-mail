@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Exercise the unpacked Mail launcher in the disposable owner's X11 session."""
 
 import hashlib
 import json
@@ -16,15 +15,13 @@ from smoke_thunderbird_stalwart import retire
 from thunderbird_import_ui import Display, wait_for
 
 PACKAGE = Path("/usr/lib/volparossa-mail")
-LAUNCHER = "/usr/bin/volparossa-mail"
+DESKTOP_ENTRY = "/usr/share/applications/org.volparossa.Mail.desktop"
 ADDON = "volparossa-peer-draft@volparossa.local"
 HOST = "org.volparossa.peer_mail"
 XPI = PACKAGE / "app/volparossa-peer-draft.xpi"
 
 
-def visible_window(process: subprocess.Popen[bytes]) -> int | None:
-    if process.poll() is not None:
-        raise RuntimeError(f"packaged launcher stopped with status {process.returncode}")
+def visible_window(process_group: int) -> int | None:
     result = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "[Tt]hunderbird"],
                             capture_output=True, check=False, timeout=3)
     if result.returncode == 1 and not result.stdout:
@@ -37,7 +34,7 @@ def visible_window(process: subprocess.Popen[bytes]) -> int | None:
         pid = int(lookup.stdout)
         try:
             executable = Path(f"/proc/{pid}/exe").resolve(strict=True)
-            if (os.getpgid(pid) == process.pid and executable.parent == PACKAGE / "runtime/thunderbird"
+            if (os.getpgid(pid) == process_group and executable.parent == PACKAGE / "runtime/thunderbird"
                     and executable.name in {"thunderbird", "thunderbird-bin"}):
                 return int(window)
         except (FileNotFoundError, ProcessLookupError):
@@ -58,6 +55,7 @@ def verify_registration(profile: Path) -> None:
     state, = profile.parent.glob(".volparossa-mail-*")
     record = json.loads((state / "enrollment.json").read_bytes())
     info = profile.stat()
+    assert info.st_uid == os.getuid() and info.st_mode & 0o777 == 0o700
     assert record["phase"] == "prepared" and record["profile"] == str(profile)
     assert (record["profile_device"], record["profile_inode"]) == (info.st_dev, info.st_ino)
     directory = state / "home/.mozilla/native-messaging-hosts"
@@ -71,33 +69,33 @@ def verify_registration(profile: Path) -> None:
     print("Selected profile inode, private native registration, host executable and Node binding verified.", flush=True)
 
 
-def capture_address_book(screenshot: Path) -> None:
-    subprocess.run(["scrot", screenshot], check=True, timeout=10)
-    initial_frame = screenshot.read_bytes()
-    subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+shift+b"], check=True, timeout=5)
-
-    def frame_changed() -> bool:
-        screenshot.unlink()
+def capture_account_setup(screenshot: Path) -> None:
+    def account_fields_visible() -> bool:
+        screenshot.unlink(missing_ok=True)
         subprocess.run(["scrot", screenshot], check=True, timeout=10)
-        return screenshot.read_bytes() != initial_frame
+        screenshot.chmod(0o644)
+        result = subprocess.run(["tesseract", screenshot, "stdout", "--psm", "11"],
+                                check=True, capture_output=True, text=True, timeout=10)
+        labels = " ".join(result.stdout.lower().split())
+        return "full name" in labels and "email address" in labels
 
-    wait_for(frame_changed, 15)
-    screenshot.chmod(0o644)
-    print("The X11 view changed after opening the local Address Book.", flush=True)
+    wait_for(account_fields_visible, 60)
+    print("The rendered account form shows the full name and email address fields.", flush=True)
 
 
 def exercise(profile: Path) -> None:
     with zipfile.ZipFile(XPI) as archive:
         manifest = json.loads(archive.read("manifest.json"))
     assert manifest["browser_specific_settings"]["gecko"]["id"] == ADDON
-    profile.mkdir(mode=0o700)
+    assert not profile.exists()
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
-        [LAUNCHER, "--profile", profile], stdin=subprocess.DEVNULL,
+        ["gio", "launch", DESKTOP_ENTRY], stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=errors, start_new_session=True,
     ) as app:
         try:
-            print("Waiting for the packaged Thunderbird window on the fresh profile.", flush=True)
-            window = wait_for(lambda: visible_window(app), 50)
+            assert app.wait(timeout=10) == 0, "GIO could not launch the installed desktop entry"
+            print("Waiting for the packaged Thunderbird window on its default profile.", flush=True)
+            window = wait_for(lambda: visible_window(app.pid), 50)
             screen = Display()
             try:
                 screen.x.XSetInputFocus(screen.display, window, 2, 0)
@@ -109,11 +107,11 @@ def exercise(profile: Path) -> None:
             wait_for(lambda: active_addon(profile, manifest["version"]), 45)
             installed = profile / "extensions" / f"{ADDON}.xpi"
             assert installed.read_bytes() == XPI.read_bytes()
-            assert app.poll() is None
+            assert visible_window(app.pid) is not None
             print(f"Paired add-on active, version {manifest['version']}, XPI SHA-256 "
                   f"{hashlib.sha256(installed.read_bytes()).hexdigest()}.", flush=True)
             verify_registration(profile)
-            capture_address_book(Path("/evidence/first-launch.png"))
+            capture_account_setup(Path("/evidence/first-launch.png"))
         except (AssertionError, OSError, RuntimeError, subprocess.SubprocessError):
             log_end = errors.seek(0, os.SEEK_END)
             errors.seek(max(0, log_end - 4096))
@@ -127,6 +125,5 @@ def exercise(profile: Path) -> None:
 if __name__ == "__main__":
     assert os.getuid() != 0 and socket.if_nameindex() == [(1, "lo")]
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(dir=Path.home()) as private:
-        exercise(Path(private) / "profile")
+    exercise(Path.home() / ".local/share/volparossa-mail/profile")
     print("PASS packaged Mail first launch on isolated Debian 13 amd64.", flush=True)

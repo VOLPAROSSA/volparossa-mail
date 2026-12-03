@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=VOLPAROSSA Mail
+Exec=/usr/bin/volparossa-mail
+TryExec=/usr/bin/volparossa-mail
+Icon=mail-unread
+Terminal=false
+Categories=Network;Email;

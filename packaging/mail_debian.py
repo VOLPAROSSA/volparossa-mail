@@ -125,6 +125,9 @@ def stage_payload(inputs: PackageInputs, staging: Path) -> str:
     launcher.parent.mkdir(mode=0o755, parents=True)
     shutil.copyfile(HERE / "volparossa-mail", launcher)
     launcher.chmod(0o755)
+    desktop = staging / "usr/share/applications/org.volparossa.Mail.desktop"
+    desktop.parent.mkdir(mode=0o755, parents=True)
+    shutil.copyfile(HERE / desktop.name, desktop)
     notices = staging / "usr/share/doc/volparossa-mail"
     notices.mkdir(mode=0o755, parents=True)
     for name in ("LICENSE", "THIRD_PARTY_LICENSES.md"):
@@ -137,7 +140,7 @@ def stage_payload(inputs: PackageInputs, staging: Path) -> str:
         version = json.loads(addon.read("manifest.json"))["version"]
     if re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version) is None:
         raise PackageInputError("addon_version_unsupported")
-    return version + "-2"
+    return version + "-3"
 
 
 def build(inputs: PackageInputs, output: Path, epoch: int) -> None:
@@ -181,7 +184,7 @@ def main() -> int:
     args = parser.parse_args()
     if not args.build:
         print(json.dumps({"mode": "preview", "package": "volparossa-mail", "architecture": "amd64",
-                          "depends": DEPENDENCIES, "explicit_profile_required": True, "maintainer_scripts": False}))
+                          "depends": DEPENDENCIES, "explicit_profile_required": False, "maintainer_scripts": False}))
         return 0
     required = (args.paired_bundle, args.thunderbird_archive, args.node_archive, args.npm_archives, args.output)
     if any(value is None for value in required) or args.source_date_epoch is None or args.source_date_epoch < 0:

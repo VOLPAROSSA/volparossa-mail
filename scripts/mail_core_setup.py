@@ -155,8 +155,8 @@ def private_credential(path: Path) -> None:
         raise CoreSetupError(CoreState.SETUP_NEEDED, "credential_file_unsafe")
 
 
-def private_parent(path: Path) -> None:
-    owner_directory(path, private=True)
+def private_parent(path: Path, *, private: bool = True) -> None:
+    owner_directory(path, private=private)
     chain = [*reversed(path.parents), path]
     for index, ancestor in enumerate(chain):
         info = ancestor.lstat()
