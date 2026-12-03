@@ -171,10 +171,21 @@ def main(args):
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True) as x:
             try:
                 wait_for(lambda: Path("/tmp/.X11-unix/X143").exists())
-                hashes = {}
-                for theme in ("light", "dark"):
-                    for arm, bundle in (("before", args.before), ("after", args.after)):
-                        hashes.update(browser(work, bundle.resolve(), arm, theme, args.node.resolve(), args.output))
+                with subprocess.Popen(["/usr/bin/openbox", "--sm-disable"], stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, start_new_session=True) as manager:
+                    try:
+                        def active_manager():
+                            assert manager.poll() is None
+                            owner = subprocess.check_output(["xprop", "-root", "_NET_SUPPORTING_WM_CHECK"], timeout=3)
+                            return b"window id # 0x" in owner
+
+                        wait_for(active_manager)
+                        hashes = {}
+                        for theme in ("light", "dark"):
+                            for arm, bundle in (("before", args.before), ("after", args.after)):
+                                hashes.update(browser(work, bundle.resolve(), arm, theme, args.node.resolve(), args.output))
+                    finally:
+                        assert retire(manager)
             finally:
                 assert retire(x)
     assert not work.exists()

@@ -120,7 +120,7 @@ jobs:
           ARCHIVE_CONFIG: ${{ steps.archive.outputs.config }}
         run: |
           sudo apt-get -c "$ARCHIVE_CONFIG" install -y --no-install-recommends \
-            xvfb x11-utils x11-xkb-utils dbus-x11 fonts-dejavu-core libgtk-3-0 libasound2 libdbus-glib-1-2 libxtst6
+            xvfb x11-utils x11-xkb-utils dbus-x11 fonts-dejavu-core libgtk-3-0 libasound2 libdbus-glib-1-2 libxtst6 openbox
           mkdir -p build/compose-review/{before,after}
           url=$(jq -er .runtime_inputs.distribution_url third_party/thunderbird-extension-smoke.json)
           curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
