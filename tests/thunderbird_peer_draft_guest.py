@@ -530,7 +530,8 @@ def verify_competing_thunderbird_start(profile):
     with idle_profile(profile) as verify_profile_lock:
         with launched(args, stderr=subprocess.PIPE) as contender:
             _, stderr = contender.communicate(timeout=20)
-            assert contender.returncode != 0 and b"is already running" in stderr, stderr[-1500:]
+            assert contender.returncode == 0, (contender.returncode, stderr[-1500:])
+            assert b"Thunderbird is already running, but is not responding." in stderr, stderr[-1500:]
         verify_profile_lock()
 
 
