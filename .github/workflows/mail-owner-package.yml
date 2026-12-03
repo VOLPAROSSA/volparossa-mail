@@ -102,7 +102,7 @@ jobs:
               && sha256sum /usr/bin/volparossa /usr/bin/volparossa-agent /usr/bin/volparossa-mail > /tmp/installed.sha256 \
               && rm /tmp/owner/installer/core.deb /tmp/owner/installer/private-dns-worker.deb \
               && /tmp/owner/installer/volparossa-app-install --check-core | grep -F '"state":"compatible"' \
-              && DEBIAN_FRONTEND=noninteractive /tmp/owner/installer/install --install \
+              && printf 'y\n' | DEBIAN_FRONTEND=noninteractive /tmp/owner/installer/install --install \
               && sha256sum --check --strict /tmp/installed.sha256 \
               && dpkg-query -W -f='${Status} ${Version}\n' volparossa-mail-owner | grep -Fx 'install ok installed 0.16.24-1' \
               && test ! -e /var/lib/volparossa-mail \
