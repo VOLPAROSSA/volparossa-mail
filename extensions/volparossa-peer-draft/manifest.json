@@ -22,7 +22,7 @@
     ]
   },
   "compose_action": {
-    "default_title": "Review saved draft privately"
+    "default_title": "Review privately"
   },
   "content_security_policy": "default-src 'none'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'",
   "background": {

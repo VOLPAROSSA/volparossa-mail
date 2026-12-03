@@ -12,7 +12,7 @@ SMTP_BODY = "Ordinary mail from the existing Thunderbird account."
 COMPOSE_WINDOW = 'const w=Services.wm.getMostRecentWindow("msgcompose"); '
 REVIEW_WINDOW = 'const review=Services.wm.getMostRecentWindow("mail:3pane"); '
 COMPOSE_REVIEW_WAIT = "Save this message in Local Folders → Drafts, then reopen the review from the compose toolbar."
-SAVED_VERSION = "This review uses the saved version. Save any newer edits before sending."
+SAVED_VERSION = "Save any newer edits before sending."
 
 COMPOSE = """
 const {MailServices} = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
@@ -133,10 +133,12 @@ def close_compose_review(driver):
     driver.chrome(REVIEW_WINDOW + COMPOSE_WINDOW + "review.close(); w.focus();")
 
 
-def allow_compose_review(driver, screen):
+def allow_compose_review(driver, screen, observe_permission=None):
     click_compose_review(driver, screen)
     wait_compose_review(driver, "permission")
     wait_for(lambda: compose_review_page(driver, 'return document.getElementById("send").textContent') == "Allow compose access")
+    if observe_permission:
+        observe_permission()
     screen.click(*compose_review_page(driver, CENTER, "#send"))
     allow = wait_for(lambda: driver.chrome(REVIEW_WINDOW + """
         const n=review.document.getElementById("addon-webext-permissions-notification");
