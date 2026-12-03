@@ -9,8 +9,12 @@ on:
       - 'packaging/postfix/owner-gateway.cf'
       - 'packaging/systemd/**'
       - 'scripts/*stalwart*.py'
+      - 'scripts/thunderbird_import_ui.py'
+      - 'scripts/thunderbird_owner_inbox.py'
       - 'tests/owner-gateway.Dockerfile'
       - 'tests/owner_gateway_postfix.py'
+      - 'tests/owner_gateway_thunderbird.py'
+      - 'third_party/thunderbird-extension-smoke.json'
       - 'third_party/stalwart/**'
       - 'third_party/stalwart-source.json'
       - 'third_party/stalwart-rust-toolchain.json'
@@ -57,25 +61,42 @@ jobs:
           test "$GITHUB_ACTIONS" = true
           test "$RUNNER_ENVIRONMENT" = github-hosted
           docker build --platform linux/amd64 --tag volparossa-owner-gateway:trial - < tests/owner-gateway.Dockerfile
-      - name: Exercise verified STARTTLS and recover queued mail into Stalwart
+      - name: Fetch the pinned Thunderbird archive
+        run: |
+          pins=third_party/thunderbird-extension-smoke.json
+          url=$(jq -er .runtime_inputs.distribution_url "$pins")
+          size=$(jq -er .runtime_inputs.distribution_bytes "$pins")
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
+            --max-filesize "$size" --max-time 120 --output build/thunderbird.tar.xz "$url"
+          printf '%s  %s\n' "$(jq -er .runtime_inputs.distribution_sha512 "$pins")" \
+            build/thunderbird.tar.xz | sha512sum --strict --check
+      - name: Recover queued mail through Stalwart into Thunderbird
         run: |
           stalwart="$PWD/build/stalwart-community/target/debug/stalwart"
           docker run --rm --init --network none --cap-drop NET_RAW --cap-add NET_ADMIN \
             --add-host mx.volparossa.test:192.0.2.10 --env VOLPAROSSA_GATEWAY_TRIAL=1 \
             --mount "type=bind,src=$PWD,dst=/src,readonly" \
             --mount "type=bind,src=$stalwart,dst=/inputs/stalwart,readonly" \
+            --mount "type=bind,src=$PWD/build/thunderbird.tar.xz,dst=/inputs/thunderbird.tar.xz,readonly" \
             volparossa-owner-gateway:trial sh -eu -c '
               ip -4 address add 192.0.2.10/32 dev lo
               ip -4 address add 192.0.2.20/32 dev lo
               exec setpriv --bounding-set=-net_admin --inh-caps=-all --ambient-caps=-all \
                 python3 -B /src/tests/owner_gateway_postfix.py
             ' > build/postfix-gateway.json
-          jq -e --arg sha "$(jq -er .sha256 build/compiled.json)" --arg revision "$(git rev-parse HEAD)" '
+          jq -e --arg sha "$(jq -er .sha256 build/compiled.json)" --arg revision "$(git rev-parse HEAD)" \
+            --arg thunderbird "$(jq -er .runtime_inputs.distribution_sha512 third_party/thunderbird-extension-smoke.json)" '
             select(all([.passed, .isolated_gateway, .owner_startup_probe_passed, .packaged_owner_initialized, .tls_hostname_verified,
                 .unknown_certificate_rejected, .wrong_hostname_rejected, .private_mailbox_ports_refused,
                 .online_mime_verified, .offline_mail_queued, .same_queue_id_verified, .same_mailbox_reopened,
-                .recovered_mime_verified, .queue_drained, .services_stopped][]; . == true)
+                .recovered_mime_verified, .queue_drained, .services_stopped, .thunderbird_closed_during_submission,
+                .thunderbird_profile_removed, .thunderbird_inbox.passed, .thunderbird_inbox.implicit_tls,
+                .thunderbird_inbox.untrusted_certificate_rejected, .thunderbird_inbox.fresh_profile,
+                .thunderbird_inbox.subject_displayed, .thunderbird_inbox.message_body_displayed,
+                .thunderbird_inbox.clean_exit][]; . == true)
               and .server_sha256 == $sha and .inbox_messages == 2
+              and .thunderbird_inbox.thunderbird_sha512 == $thunderbird
+              and .thunderbird_inbox.inbox_message_id == "gateway-queued@example.test"
               and .unknown_recipient_status >= 500 and .unknown_recipient_status < 600
               and .external_recipient_status >= 500 and .external_recipient_status < 600)
             | . + {source_revision: $revision}

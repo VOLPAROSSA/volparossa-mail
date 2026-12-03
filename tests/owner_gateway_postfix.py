@@ -17,6 +17,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Final
 import urllib.error
@@ -25,6 +26,10 @@ SOURCE: Final = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE / "scripts"))
 import smoke_stalwart as server
 import stalwart_owner_smtp as mailbox
+from smoke_thunderbird_stalwart import port_open
+from thunderbird_owner_inbox import issue_test_certificate
+
+from owner_gateway_thunderbird import BODY, MESSAGE_ID, SUBJECT
 
 STATE: Final = Path("/var/lib/volparossa-mail")
 LIB: Final = Path("/usr/local/libexec/volparossa-mail")
@@ -46,6 +51,7 @@ OWNER_SETUP_ERRORS: Final = {
     b"owner session did not match the created mailbox": "owner_setup_session_mismatch",
     b"the server did not advertise its loopback JMAP endpoint": "owner_setup_endpoint_mismatch",
     b"owner inbox did not become available": "owner_setup_inbox_unavailable",
+    b"owner IMAPS failed certificate, account or Inbox verification": "owner_setup_imaps_verification_failed",
     b"SQLite did not verify the new mailbox": "owner_setup_database_validation_failed",
     b"PermissionError": "owner_setup_permission",
     b"FileNotFoundError": "owner_setup_input_missing",
@@ -95,7 +101,7 @@ def preflight() -> None:
           "existing_postfix_refused")
 
 
-def prepare_owner(password: str) -> None:
+def prepare_owner(password: str, certificate: Path, key: Path) -> None:
     owner = pwd.getpwnam("volparossa-mail")
     check(owner.pw_uid != 0, "unprivileged_owner_required")
     command(["install", "-d", "-m", "0755", LIB.parent, LIB])
@@ -107,7 +113,8 @@ def prepare_owner(password: str) -> None:
     check_stalwart_startup(owner)
     STATE.mkdir(mode=0o700)
     os.chown(STATE, owner.pw_uid, owner.pw_gid)
-    result = subprocess.run([sys.executable, "-B", LIB / "initialize-owner.py", OWNER],
+    result = subprocess.run([sys.executable, "-B", LIB / "initialize-owner.py", OWNER,
+                            "--imap-cert", certificate, "--imap-key", key],
         input=(password + "\n").encode(), capture_output=True, timeout=180, cwd=STATE,
         user=owner.pw_uid, group=owner.pw_gid, extra_groups=[])
     if result.returncode != 0:
@@ -287,16 +294,45 @@ def wait_queue_drained() -> None:
         time.sleep(0.1)
 
 
-def run() -> dict[str, bool | str | int]:
-    preflight()
-    os.umask(0o077)
-    password = secrets.token_urlsafe(32)
-    prepare_owner(password)
+def open_recovered_message(work: Path, ca: Path, password: str) -> dict:
+    reader = pwd.getpwnam("nobody")
+    owner = pwd.getpwnam("volparossa-mail")
+    check(reader.pw_uid not in (0, owner.pw_uid), "separate_thunderbird_user_required")
+    home = work / "reader"
+    runtime = home / "runtime"
+    runtime.mkdir(mode=0o700, parents=True)
+    trust = home / "imap-ca.pem"
+    shutil.copyfile(ca, trust)
+    for path in (home, runtime, trust):
+        os.chown(path, reader.pw_uid, reader.pw_gid)
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8",
+           "TMPDIR": str(home), "XDG_RUNTIME_DIR": str(runtime), "MOZ_CRASHREPORTER_DISABLE": "1"}
+    result = subprocess.run(
+        ["xvfb-run", "-a", "-s", "-screen 0 1280x960x24 -nolisten tcp",
+         sys.executable, "-B", SOURCE / "tests/owner_gateway_thunderbird.py", home, OWNER],
+        input=(password + "\n").encode(), capture_output=True, env=env, timeout=160,
+        user=reader.pw_uid, group=reader.pw_gid, extra_groups=[])
+    check(len(result.stdout) <= 1024, "thunderbird_receipt_too_large")
+    if not result.stdout:
+        raise TrialFailure("thunderbird_display_failed")
+    receipt = json.loads(result.stdout)
+    if result.returncode:
+        phase = receipt.get("phase", "")
+        check(isinstance(phase, str) and re.fullmatch(r"[a-z-]{1,40}", phase) is not None,
+              "thunderbird_failure_unclassified")
+        raise TrialFailure("reader_" + phase.replace("-", "_"))
+    check(receipt.get("passed") is True and not port_open(2828), "thunderbird_exit_unverified")
+    return receipt
+
+
+def delivery(work: Path, ca: Path, password: str) -> dict:
     fragment_sha = configure_gateway()
     postfix_version = command(["postconf", "-h", "mail_version"]).decode("ascii").strip()
     check(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", postfix_version) is not None, "invalid_postfix_version")
     first = mailbox.MESSAGE.replace(b"after-quit@example.test", b"gateway-online@example.test")
-    second = mailbox.MESSAGE.replace(b"after-quit@example.test", b"gateway-queued@example.test")
+    second = (mailbox.MESSAGE.replace(b"after-quit@example.test", MESSAGE_ID.encode("ascii"))
+              .replace(b"Owner mailbox reception", SUBJECT.encode("ascii"))
+              .replace(b"Synthetic visitor message.", BODY.encode("ascii")))
     with gateway() as context:
         with stalwart(password) as account:
             for port in (2525, 8080, 2993):
@@ -313,6 +349,7 @@ def run() -> dict[str, bool | str | int]:
                     pass
                 else:
                     raise TrialFailure("invalid_gateway_certificate_accepted")
+            check(not port_open(2828), "thunderbird_open_before_delivery")
             _, rejected = submit(first, context)
             initial_ids = inbox(password, account, (first,))
             wait_queue_drained()
@@ -322,6 +359,7 @@ def run() -> dict[str, bool | str | int]:
         except ConnectionRefusedError:
             pass
         database = (STATE / "store.sqlite").stat()
+        check(not port_open(2828), "thunderbird_open_before_queue")
         queued_id, _ = submit(second, context)
         deadline = time.monotonic() + 30
         while True:
@@ -342,6 +380,7 @@ def run() -> dict[str, bool | str | int]:
             check(set(initial_ids) < set(delivered_ids), "original_delivery_lost")
             wait_queue_drained()
             check(inbox(password, reopened, (first, second)) == delivered_ids, "duplicate_delivery_after_flush")
+            native = open_recovered_message(work, ca, password)
     with (LIB / "stalwart").open("rb") as binary:
         server_sha = hashlib.file_digest(binary, "sha256").hexdigest()
     return {"passed": True, "isolated_gateway": True, "owner_startup_probe_passed": True, "packaged_owner_initialized": True,
@@ -350,7 +389,27 @@ def run() -> dict[str, bool | str | int]:
             "private_mailbox_ports_refused": True, "online_mime_verified": True, "offline_mail_queued": True,
             "same_queue_id_verified": True, "same_mailbox_reopened": True, "recovered_mime_verified": True,
             "inbox_messages": len(delivered_ids), "queue_drained": True, "services_stopped": True,
-            "documented_config_sha256": fragment_sha, "postfix_version": postfix_version, "server_sha256": server_sha}
+            "documented_config_sha256": fragment_sha, "postfix_version": postfix_version, "server_sha256": server_sha,
+            "thunderbird_closed_during_submission": True, "thunderbird_inbox": native}
+
+
+def run() -> dict:
+    preflight()
+    os.umask(0o077)
+    password = secrets.token_urlsafe(32)
+    owner = pwd.getpwnam("volparossa-mail")
+    with tempfile.TemporaryDirectory(prefix="volparossa-gateway-", dir="/tmp") as directory:
+        work = Path(directory)
+        work.chmod(0o711)
+        ca, certificate, key = issue_test_certificate(work)
+        for path in (certificate.parent, certificate, key):
+            os.chown(path, owner.pw_uid, owner.pw_gid)
+        prepare_owner(password, certificate, key)
+        certificate.unlink()
+        key.unlink()
+        result = delivery(work, ca, password)
+    check(not work.exists(), "thunderbird_profile_retained")
+    return result | {"thunderbird_profile_removed": True}
 
 
 if __name__ == "__main__":
