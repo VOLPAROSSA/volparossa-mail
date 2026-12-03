@@ -244,7 +244,7 @@ def close_review(driver):
 
 
 def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
-           recipient="owner@volparossa.test", send_enabled=True, open_with_pointer=True):
+           recipient="owner@volparossa.test", send_enabled=True):
     driver.chrome(PANE + "pane.displayFolder(arguments[0])", uri)
     coords = wait_for(
         lambda: driver.chrome(
@@ -266,21 +266,7 @@ def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
             PANE + 'return pane.gDBView?.hdrForFirstSelectedMessage?.messageId===arguments[0]', message_id
         )
     )
-    toolbar = f"button[extension='{ADDON}']"
-    if open_with_pointer:
-        screen.click(*driver.chrome(CENTER, toolbar))
-    else:
-        tab, message, target = driver.chrome(PANE + """
-            const {ExtensionParent} = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
-            const extension = ExtensionParent.GlobalManager.getExtension(arguments[0]);
-            const tabmail = document.getElementById("tabmail");
-            const tab = extension.tabManager.getWrapper(tabmail.currentTabInfo).id;
-            const message = extension.messageManager.convert(pane.gDBView.hdrForFirstSelectedMessage).id;
-            const url = new URL(extension.getURL("draft.html"));
-            url.searchParams.set("tab", tab);
-            tabmail.openTab("contentTab", {url: url.href});
-            return [tab, message, extension.tabManager.getWrapper(tabmail.currentTabInfo).id];
-        """, ADDON)
+    screen.click(*driver.chrome(CENTER, f"button[extension='{ADDON}']"))
     wait_for(
         lambda: driver.chrome(
             "return document.getElementById('tabmail')?.currentTabInfo?.browser?"
@@ -288,55 +274,7 @@ def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
         )
     )
     assert driver.page("return document.title") == "Send to a paired contact"
-    if not open_with_pointer:
-        selected = driver.page("""
-            const [tab, message] = arguments;
-            const api = window.wrappedJSObject?.browser || globalThis.browser;
-            return api.mailTabs.setSelectedMessages(tab, [message]).then(async () => {
-                const list = await api.mailTabs.getSelectedMessages(tab);
-                return list.messages.map(item => item.id);
-            });
-        """, tab, message)
-        assert selected == [message], selected
-        driver.chrome("""
-            const {ExtensionParent} = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
-            const extension = ExtensionParent.GlobalManager.getExtension(arguments[0]);
-            const native = extension.tabManager.get(arguments[1]).nativeTab;
-            document.getElementById("tabmail").switchToTab(native);
-            native.browser.reload();
-        """, ADDON, target)
-
-    def status():
-        return driver.page('return document.getElementById("status")?.textContent || ""')
-
-    try:
-        wait_for(lambda: status() == after)
-    except TimeoutError:
-        if not open_with_pointer:
-            print("Synthetic review state:", status(), flush=True)
-            print("Synthetic review selection:", driver.page("""
-                const tab = Number(new URL(location.href).searchParams.get("tab"));
-                return (async () => {
-                    try {
-                        const api = window.wrappedJSObject?.browser || globalThis.browser;
-                        const list = await api.mailTabs.getSelectedMessages(tab);
-                        const draft = list.messages[0];
-                        const folder = draft?.folder;
-                        const account = folder?.accountId ? await api.accounts.get(folder.accountId, false) : null;
-                        const size = draft ? (await api.messages.getRaw(draft.id, {data_format: "File", decrypt: false})).size : null;
-                        return {tab, count: list.messages.length, continuation: !!list.id,
-                            drafts: folder?.specialUse || null, account: account?.type || null, size};
-                    } catch (error) {
-                        return {tab, error: String(error)};
-                    }
-                })();
-            """), flush=True)
-            print("Synthetic extension errors:", driver.chrome(r"""
-                return Services.console.getMessageArray().map(item => item.message || "")
-                    .filter(text => /draft\.mjs|invalid tab|NativeMessaging|Native application/i.test(text))
-                    .slice(-5).map(text => text.substring(0, 320));
-            """), flush=True)
-        raise
+    wait_for(lambda: driver.page('return document.querySelector("#status").textContent') == after)
     assert driver.page('return !document.querySelector("#send").disabled') == send_enabled
     assert recipient in driver.page('return document.querySelector("#to").textContent')
     assert driver.page('return document.querySelector("#subject").textContent') == subject

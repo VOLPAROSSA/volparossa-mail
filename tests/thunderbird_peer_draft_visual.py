@@ -17,7 +17,7 @@ from public_ai_thunderbird import PREFERENCES, ROOT, stage_thunderbird
 from thunderbird_import_ui import Display, Marionette, wait_for
 from smoke_thunderbird_stalwart import port_open, retire
 from thunderbird_peer_draft_guest import (
-    ADDON, CREATE, MESSAGE, PANE, PAIRED_REVIEW, RETAINED_REVIEW, UNPAIRED_REVIEW, close_review, review,
+    ADDON, CREATE, MESSAGE, PANE, PAIRED_REVIEW, RETAINED_REVIEW, UNPAIRED_REVIEW, close_review,
 )
 
 OLD_REVIEW = "The paired recipient will receive this saved version, including its attachments."
@@ -69,6 +69,49 @@ def fixtures(directory: Path) -> dict[str, tuple[Path, str, str]]:
         path.write_bytes(raw)
         drafts[name] = (path, subject, message_id)
     return drafts
+
+
+def open_review(driver: Marionette, uri: str, message_id: str) -> None:
+    driver.chrome(PANE + "pane.displayFolder(arguments[0])", uri)
+    tab, message = wait_for(lambda: driver.chrome(PANE + """
+        const [uri, messageId, addon] = arguments;
+        if (pane?.gFolder?.URI != uri) return null;
+        const header = pane.gFolder.msgDatabase.getMsgHdrForMessageID(messageId);
+        if (!header) return null;
+        const {ExtensionParent} = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+        const extension = ExtensionParent.GlobalManager.getExtension(addon);
+        const mail = document.getElementById("tabmail");
+        const tab = extension.tabManager.getWrapper(mail.currentTabInfo).id;
+        const message = extension.messageManager.convert(header).id;
+        mail.openTab("contentTab", {url: extension.getURL("draft.html")});
+        return [tab, message];
+    """, uri, message_id, ADDON))
+    wait_for(lambda: bool(review_state(driver)))
+    selected = driver.page("""
+        const [tab, message] = arguments;
+        const api = window.wrappedJSObject?.browser || globalThis.browser;
+        return api.mailTabs.setSelectedMessages(tab, [message]).then(async () => {
+            const list = await api.mailTabs.getSelectedMessages(tab);
+            const url = new URL(location.href);
+            url.searchParams.set("tab", tab);
+            window.setTimeout(() => location.replace(url.href), 50);
+            return list.messages.map(item => item.id);
+        });
+    """, tab, message)
+    assert selected == [message], selected
+
+
+def review_state(driver: Marionette) -> dict | None:
+    try:
+        return driver.page("""
+            const status = document.getElementById("status");
+            return status ? {status: status.textContent, subject: document.getElementById("subject").textContent,
+              to: document.getElementById("to").textContent, disabled: document.getElementById("send").disabled} : null;
+        """)
+    except ValueError as error:
+        if str(error) != "marionette-command":
+            raise
+        return None
 
 
 def capture(driver: Marionette, width: int, theme: str, output: Path) -> dict:
@@ -165,9 +208,16 @@ def browser(work: Path, bundle: Path, node: Path, theme: str, version: str, outp
                 uri = driver.chrome(CREATE, str(path))
                 if name == "host-unavailable":
                     (home / ".mozilla/native-messaging-hosts/org.volparossa.peer_mail.json").unlink()
-                review(driver, display, uri, subject, message_id,
-                       after=OLD_REVIEW if version == "before" else status, recipient=recipient,
-                       send_enabled=True if version == "before" else enabled, open_with_pointer=False)
+                open_review(driver, uri, message_id)
+                expected = OLD_REVIEW if version == "before" else status
+                try:
+                    state = wait_for(lambda: observed if (observed := review_state(driver))
+                                     and observed["status"] == expected else None)
+                except TimeoutError:
+                    print("Synthetic review state:", review_state(driver), flush=True)
+                    raise
+                assert state["subject"] == subject and recipient in state["to"], state
+                assert state["disabled"] == (version == "after" and not enabled), state
                 driver.chrome("window.moveTo(0, 0); window.resizeTo(1500, 800);")
                 for width in WIDTHS:
                     name_png = f"{name}-{width}-{theme}-{version}.png"
