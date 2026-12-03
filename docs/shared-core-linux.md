@@ -5,7 +5,7 @@ and Node runtimes, the shared Core packages and the installer. Get the
 `mail-app-candidate-*` artifact and its checksum through the authenticated
 development channel. Open the artifact and run these commands from the directory
 containing the installer archive and its checksum.
-[Tested Mail and Cloud installer artifacts](https://github.com/VOLPAROSSA/volparossa/actions/runs/47172819652/attempts/1)
+[Tested Mail and Cloud installer artifacts](https://github.com/VOLPAROSSA/volparossa/actions/runs/47181969092/attempts/1)
 
 ```sh
 sha256sum --check volparossa-mail-debian13-amd64.tar.gz.sha256
@@ -21,6 +21,13 @@ uses the system's configured Debian sources for ordinary dependencies.
 Run `./installer/volparossa-app-install --check-core` for the compatibility
 report. If it reports `unmanaged_core_installation`, resolve the existing
 manual installation before proceeding. The installer preserves its files.
+
+For an existing Debian Mail installation, close Thunderbird and use the newer
+verified archive. Run `./installer/install --upgrade` to preview and
+`./installer/install --upgrade --install` to apply the update. The upgrade from
+0.1.7-3 to 0.1.7-4 preserved both installed Core packages, the enrolled profile,
+preferences, address book and owner identity.
+[Upgrade transcript](https://github.com/VOLPAROSSA/volparossa/actions/runs/47181969092/attempts/1)
 
 Open **VOLPAROSSA Mail** from the app menu. It creates its private default profile
 and opens the Thunderbird email account form. Core operator permissions and
