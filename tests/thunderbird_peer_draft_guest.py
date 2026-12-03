@@ -536,6 +536,8 @@ def verify_competing_thunderbird_start(profile):
 
 
 def managed_selection(work, update_python, core_revision):
+    from mail_managed_install import SIGNAL_MODULE
+
     home, profile, owner = prepare_review_profile(work)
     store = work / "managed-mail"
     store.mkdir(mode=0o700)
@@ -558,6 +560,8 @@ def managed_selection(work, update_python, core_revision):
     subprocess.run([update_python, "-I", "-B", ROOT / "scripts/mail_managed_install.py",
                     "--root", store, "--profile", profile, "--policy", MANAGED_POLICY],
                    check=True, stdout=subprocess.DEVNULL, timeout=15)
+    status_check = [update_python, "-I", "-B", ROOT / "scripts/mail_managed_install.py", "--root", store, "--status"]
+    assert json.loads(subprocess.check_output(status_check, timeout=10)) == {"state": "enrolled", "paused": False}
     authority = Path("/opt/managed-mail-feed")
     update = [update_python, "-I", "-B", ROOT / "scripts/mail_update.py",
               "--trusted-root", authority / "root.json", "--feed", authority / "feed",
@@ -581,9 +585,36 @@ def managed_selection(work, update_python, core_revision):
     assert release["state"] == "selected" and release["package"] == str(current)
     assert release["managed_protocol"] == 1 and release["core_revision"] == core_revision
     assert installed.read_bytes() == CURRENT_XPI.read_bytes()
+    assert json.loads(subprocess.check_output(status_check, timeout=10))["state"] == "selected"
+    health = store / "current/health.json"
+
+    def wait_health(expected):
+        try:
+            wait_for(lambda: health.exists() and json.loads(health.read_bytes())["result"] == expected, 30)
+        except TimeoutError:
+            status = json.loads(subprocess.check_output(status_check, timeout=10))
+            raise AssertionError(f"expected startup health {expected}, observed {status['state']}") from None
+        status = json.loads(subprocess.check_output(status_check, timeout=10))
+        assert status["state"] == f"health_check_{expected}"
+        assert status["release_sha256"] == release["sha256"] and status["xpi_sha256"] == installed_sha
+
     with sender_ui(profile, manage_windows=True) as (driver, screen):
         version = addon_version(installed)
         installed_sha = verify_managed_bundle(driver, profile, installed, version)
+        wait_health("passed")
+        review_upgraded_draft(driver, screen, uri, version)
+    module = store / SIGNAL_MODULE
+    unavailable = module.with_suffix(".withheld")
+    module.rename(unavailable)
+    try:
+        with sender_ui(profile) as (driver, _):
+            verify_managed_bundle(driver, profile, installed, version)
+            wait_health("failed")
+    finally:
+        unavailable.rename(module)
+    with sender_ui(profile, manage_windows=True) as (driver, screen):
+        verify_managed_bundle(driver, profile, installed, version)
+        wait_health("passed")
         review_upgraded_draft(driver, screen, uri, version)
     previous = store / f"previous-for-{release['sha256']}" / "package"
     assert (previous / PREVIOUS_XPI.name).read_bytes() == before_xpi
@@ -592,6 +623,7 @@ def managed_selection(work, update_python, core_revision):
     assert MANAGED_POLICY.read_bytes() == before_policy and (owner / "address-book.json").read_bytes() == before_contacts
     return {"running_profile_refused": True, "competing_start_refused_with_lock_intact": True,
             "stable_policy_installed_selected_xpi": True,
+            "observed_startup_health_failure_and_recheck": True,
             "preserved_draft_and_previous_package": True, "release_sha256": release["sha256"],
             "policy_installed_xpi_sha256": installed_sha, "selected_version": version}
 

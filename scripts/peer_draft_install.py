@@ -133,7 +133,7 @@ def owner_directory(path: Path, *, private: bool = False) -> None:
 
 
 @contextmanager
-def registration_lock() -> Iterator[Path]:
+def registration_lock(*, shared: bool = False) -> Iterator[Path]:
     directory = Path.home() / ".mozilla/native-messaging-hosts"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory = directory.resolve(strict=True)
@@ -143,7 +143,7 @@ def registration_lock() -> Iterator[Path]:
         info = os.fstat(lock.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
             raise ValueError("the native host registration lock must be an owner-only regular file")
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
         yield directory
 
 

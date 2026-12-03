@@ -5,6 +5,7 @@ import test from "node:test";
 import {runInNewContext} from "node:vm";
 
 const source = name => readFileSync(new URL("../" + name, import.meta.url), "utf8");
+const manifest = JSON.parse(source("manifest.json"));
 const page = "moz-extension://volparossa-test/draft.html";
 const folder = {id: "local-drafts", accountId: "local", specialUse: ["drafts"]};
 const draft = {id: 41, folder, headerMessageId: "selected@example.test", author: "owner@example.test",
@@ -14,6 +15,7 @@ function background(initial, {allowCompose = true} = {}) {
   let click, clickCompose, receive, save, close, grant, revoke, tick = 0, selection = initial, serial = 0;
   let activeWindow = 4;
   const calls = [];
+  const native = [];
   const openedWindows = [];
   const compose = {onAfterSave: {
     addListener: listener => { save = listener; },
@@ -53,13 +55,22 @@ function background(initial, {allowCompose = true} = {}) {
       assert.equal(type, "normal");
       return {id: 15};
     }},
-    runtime: {getURL: () => page, onMessage: {addListener: listener => { receive = listener; }}},
+    runtime: {
+      getURL: () => page,
+      getManifest: () => manifest,
+      sendNativeMessage: async (host, request) => {
+        native.push({host, ...request});
+        throw new Error("native health check unavailable");
+      },
+      onMessage: {addListener: listener => { receive = listener; }},
+    },
   };
   runInNewContext(source("background.js"), {
     browser: api, URL, crypto: {randomUUID: () => String(++serial)}, Date: {now: () => tick},
   });
   return {
     calls,
+    native,
     openedWindows,
     open: () => click({id: 7, windowId: 4}),
     compose: (id = 8) => clickCompose({id}),
@@ -86,7 +97,7 @@ async function preview(background, url, current, accountType = "none") {
   await runInNewContext(source("draft.mjs"), {
     browser: {
       runtime: {
-        getManifest: () => ({version: "0.1.6"}),
+        getManifest: () => manifest,
         sendMessage: async () => background.read(url),
         sendNativeMessage: async (host, request) => {
           reviewed.push({host, ...request});
@@ -118,7 +129,14 @@ test("the review keeps the selected draft and its source window when focus chang
   assert.equal(opened.elements.get("subject").textContent, draft.subject);
   assert.equal(opened.elements.get("send").disabled, false);
   assert.deepEqual(opened.reviewed, [{host: "org.volparossa.peer_mail", version: 1,
-    operation: "review_selected_draft", message: btoa("MIME of the selected draft"), addon_version: "0.1.6"}]);
+    operation: "review_selected_draft", message: btoa("MIME of the selected draft"), addon_version: manifest.version}]);
+});
+
+test("startup probes only the registered native host without reading drafts", () => {
+  const state = background({messages: [draft]});
+  assert.deepEqual(state.native, [{host: "org.volparossa.peer_mail", version: 1,
+    operation: "check_managed_health", addon_version: manifest.version}]);
+  assert.deepEqual(state.calls, []);
 });
 
 test("wrong pages cannot claim a review; its own page can only claim it once", async () => {

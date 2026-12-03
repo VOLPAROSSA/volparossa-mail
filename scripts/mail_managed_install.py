@@ -27,6 +27,7 @@ AT_FDCWD = -100
 RENAME_EXCHANGE = 2
 RECORD = "release.json"
 ENROLLMENT = "enrollment.json"
+HEALTH = "health.json"
 SIGNAL = Path("integration/signal-mail")
 SIGNAL_MODULE = Path("node_modules/@signalapp/libsignal-client/prebuilds/linux-x64/@signalapp+libsignal-client.node")
 SIGNAL_MODULE_SHA256 = "e24a9e4c701686327d602944de2fc383bccf1b93c371661dd5998f97d8aed7d4"
@@ -170,6 +171,43 @@ def assert_shared_signal_runtime(root: Path, current: Path, candidate: Path) -> 
         raise ValueError("the enrolled shared Signal native module does not match the pinned build")
 
 
+def observed_status(root: Path) -> dict:
+    owner_directory(root, private=True)
+    with registration_lock(shared=True):
+        enrollment = parse_record(read_owner_file(root / ENROLLMENT, MAX_RECORD_BYTES, private=True))
+        if describe_enrollment(root, Path(enrollment["profile"]), Path(enrollment["policy"])) != enrollment:
+            raise ValueError("the managed Thunderbird profile or policy differs from its enrollment")
+        active = root / "current"
+        owner_directory(active, private=True)
+        status = {"state": "enrolled", "paused": os.path.lexists(root / "paused")}
+        if not os.path.lexists(active / RECORD):
+            return status
+        release = parse_record(read_owner_file(active / RECORD, MAX_RECORD_BYTES, private=True))
+        release_hash, version = release["sha256"], release["addon_version"]
+        if (type(release.get("managed_protocol")) is not int or release["managed_protocol"] != 1
+                or not re.fullmatch(r"[a-f0-9]{64}", release_hash)
+                or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version)):
+            raise ValueError("invalid managed Mail release record")
+        status.update(state="selected", release_sha256=release_hash, addon_version=version)
+        if not os.path.lexists(active / HEALTH):
+            return status
+        receipt = parse_record(read_owner_file(active / HEALTH, MAX_RECORD_BYTES, private=True))
+        expected = {"release_sha256": release_hash, "addon_version": version, "xpi_sha256": release["xpi_sha256"]}
+        checked = receipt.get("checked_at_unix")
+        outcome = receipt.get("result")
+        if (set(receipt) != {*expected, "result", "checked_at_unix"}
+                or any(receipt[key] != value for key, value in expected.items())
+                or not re.fullmatch(r"[a-f0-9]{64}", expected["xpi_sha256"])
+                or type(checked) is not int or checked <= 0 or outcome not in ("passed", "failed")):
+            raise ValueError("invalid health receipt for the selected Mail release")
+        status.update(state=f"health_check_{outcome}", checked_at_unix=checked, xpi_sha256=expected["xpi_sha256"])
+        return status
+
+
+def matches_release(stored: dict | None, expected: dict) -> bool:
+    return stored == expected or stored == {key: value for key, value in expected.items() if key != "xpi_sha256"}
+
+
 def activate_verified_bundle(
     root: Path, archive: Path, prepared: Path, release: dict,
 ) -> None:
@@ -187,10 +225,11 @@ def activate_verified_bundle(
     active = root / "current"
     current = active / "package"
     retained = root / ("previous-for-" + release["sha256"])
-    version = check_update_xpi(read_owner_file(prepared / XPI_NAME, 2 * 1024 * 1024))
+    xpi = read_owner_file(prepared / XPI_NAME, 2 * 1024 * 1024)
+    version = check_update_xpi(xpi)
     if addon_order(version) < addon_order("0.1.6"):
         raise ValueError("the new add-on does not support managed Mail version binding")
-    record = {**release, "addon_version": version}
+    record = {**release, "addon_version": version, "xpi_sha256": hashlib.sha256(xpi).hexdigest()}
     with idle_profile(profile) as verify_profile_lock, registration_lock() as registration:
         if (parse_record(read_owner_file(enrolled, MAX_RECORD_BYTES, private=True)) != enrollment
                 or describe_enrollment(root, profile, policy) != enrollment):
@@ -204,10 +243,13 @@ def activate_verified_bundle(
         marker = active / RECORD
         before = parse_record(read_owner_file(marker, MAX_RECORD_BYTES, private=True)) if os.path.lexists(marker) else None
         baseline = {**record, "baseline": True}
-        if before in (record, baseline):
-            if before == record:
+        updated_record = baseline if matches_release(before, baseline) else record
+        if matches_release(before, updated_record):
+            if updated_record == record:
                 owner_directory(retained, private=True)
             prepare_verified_bundle(archive, current, release["sha256"], release["length"])
+            if before != updated_record:
+                write_record(marker, json.dumps(updated_record, sort_keys=True).encode(), replace=True)
             sync_directory(root)
             return
         prior_version = check_update_xpi(read_owner_file(current / XPI_NAME, 2 * 1024 * 1024))
@@ -220,9 +262,12 @@ def activate_verified_bundle(
             raise ValueError("managed Mail requires a higher release sequence and add-on version")
         if os.path.lexists(retained):
             owner_directory(retained, private=True)
-            if parse_record(read_owner_file(retained / RECORD, MAX_RECORD_BYTES, private=True)) != record:
+            retained_record = parse_record(read_owner_file(retained / RECORD, MAX_RECORD_BYTES, private=True))
+            if not matches_release(retained_record, record):
                 raise ValueError("managed Mail retained slot describes a different release")
             prepare_verified_bundle(archive, retained / "package", release["sha256"], release["length"])
+            if retained_record != record:
+                write_record(retained / RECORD, json.dumps(record, sort_keys=True).encode(), replace=True)
         else:
             with tempfile.TemporaryDirectory(dir=root) as temp:
                 next_slot = Path(temp)
@@ -238,13 +283,22 @@ def activate_verified_bundle(
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Enroll a locally managed Thunderbird installation for Mail updates")
+    parser = argparse.ArgumentParser(description="Enroll a managed Thunderbird profile or view its Mail update status")
     parser.add_argument("--root", required=True, type=Path)
-    parser.add_argument("--profile", required=True, type=Path)
-    parser.add_argument("--policy", required=True, type=Path)
+    parser.add_argument("--profile", type=Path)
+    parser.add_argument("--policy", type=Path)
+    parser.add_argument("--status", action="store_true")
     args = parser.parse_args()
+    if args.status and (args.profile is not None or args.policy is not None):
+        parser.error("--status uses the enrolled profile and policy")
+    if not args.status and (args.profile is None or args.policy is None):
+        parser.error("enrollment requires --profile and --policy")
     try:
-        enroll(args.root, args.profile, args.policy)
+        if args.status:
+            print(json.dumps(observed_status(args.root), sort_keys=True))
+        else:
+            enroll(args.root, args.profile, args.policy)
+            print(args.root / ENROLLMENT)
     except (OSError, ValueError, TypeError, KeyError) as exc:
-        parser.exit(1, f"Managed Mail enrollment refused: {exc}\n")
-    print(args.root / ENROLLMENT)
+        action = "status" if args.status else "enrollment"
+        parser.exit(1, f"Managed Mail {action} refused: {exc}\n")

@@ -172,6 +172,7 @@ jobs:
             and .[0].xpi_sha256 == .[1].policy_installed_xpi_sha256
             and .[1].running_profile_refused and .[1].competing_start_refused_with_lock_intact
             and .[1].stable_policy_installed_selected_xpi
+            and .[1].observed_startup_health_failure_and_recheck
             and .[1].preserved_draft_and_previous_package' \
             build/managed-update-stage.json build/managed-select.json
 

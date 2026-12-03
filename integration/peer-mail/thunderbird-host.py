@@ -3,6 +3,7 @@
 """Thunderbird native messaging bridge to the owner's address-bound peer sender."""
 
 import base64
+from collections.abc import Iterator
 from contextlib import contextmanager
 from email import policy
 from email.parser import BytesParser
@@ -17,6 +18,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
+from typing import BinaryIO
 
 OWNER = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "volparossa/mail"
 SENDER = Path(__file__).resolve().with_name("send_selected.py")
@@ -26,6 +29,10 @@ MAX_STORED = MAX_MIME + 65536
 MAX_FRAME = 4 * ((MAX_STORED + 2) // 3) + 512
 REVIEW = "review_selected_draft"
 SEND = "send_selected_draft"
+HEALTH = "check_managed_health"
+SIGNAL_MODULE = "node_modules/@signalapp/libsignal-client/prebuilds/linux-x64/@signalapp+libsignal-client.node"
+SIGNAL_MODULE_SHA256 = "e24a9e4c701686327d602944de2fc383bccf1b93c371661dd5998f97d8aed7d4"
+SIGNAL_HEALTH_OK = b"VOLPAROSSA managed Signal health 1\n"
 # Thunderbird records these headers in its local draft store. They can contain
 # owner-side folder names, labels and identity keys, outside the correspondence.
 LOCAL_HEADERS = {
@@ -62,20 +69,30 @@ def managed_record_path():
     return package.parent / "release.json"
 
 
+@contextmanager
+def managed_file(path: Path, maximum: int, *, private: bool = False) -> Iterator[BinaryIO]:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o022 or not 0 < info.st_size <= maximum
+                or (private and stat.S_IMODE(info.st_mode) != 0o600)):
+            raise ValueError("invalid managed Mail file")
+        yield stream
+        if stream.tell() != info.st_size:
+            raise ValueError("managed Mail file changed while reading")
+
+
+def managed_bytes(path: Path, maximum: int, *, private: bool = False) -> bytes:
+    with managed_file(path, maximum, private=private) as stream:
+        return stream.read(maximum + 1)
+
+
 def managed_addon_version():
     record = managed_record_path()
     if record is None:
         return None
-    fd = os.open(record, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 4096):
-            raise ValueError("invalid managed Mail release record")
-        raw = stream.read(4097)
-    if len(raw) != info.st_size:
-        raise ValueError("managed Mail release record changed while reading")
-    release = json.loads(raw)
+    release = json.loads(managed_bytes(record, 4096, private=True))
     version = release.get("addon_version")
     if (type(release.get("managed_protocol")) is not int or release["managed_protocol"] != 1
             or not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version)):
@@ -110,6 +127,12 @@ def receive(stream, managed_version=None):
     if len(payload) != length:
         raise ValueError("incomplete request")
     request = json.loads(payload)
+    if isinstance(request, dict) and request.get("operation") == HEALTH:
+        if (set(request) != {"version", "operation", "addon_version"}
+                or type(request["version"]) is not int or request["version"] != 1
+                or managed_version is None or request["addon_version"] != managed_version):
+            raise ValueError("unsupported managed Mail health request")
+        return HEALTH, b""
     required = {"version", "operation", "message"}
     if (
         not isinstance(request, dict)
@@ -166,7 +189,94 @@ def correspondence(draft):
     return headers + draft[boundary.start() :]
 
 
+def signal_runtime_check(package: Path) -> None:
+    module = package.parents[1] / SIGNAL_MODULE
+    if module.resolve(strict=True) != module:
+        raise ValueError("invalid managed Signal module path")
+    digest = hashlib.sha256()
+    maximum = 128 * 1024 * 1024
+    with managed_file(module, maximum) as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+            if stream.tell() > maximum:
+                raise ValueError("managed Signal module exceeds its size bound")
+    if digest.hexdigest() != SIGNAL_MODULE_SHA256:
+        raise ValueError("managed Signal module differs from the selected build")
+    if not NODE.is_symlink():
+        raise ValueError("managed Mail requires its selected Node runtime")
+    node = NODE.resolve(strict=True)
+    info = node.stat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid())
+            or info.st_mode & 0o022 or not os.access(node, os.X_OK)):
+        raise ValueError("invalid managed Node runtime")
+    script = ("import {pathToFileURL} from 'node:url';"
+              "const {makeLocal}=await import(pathToFileURL(process.argv[1]));"
+              "if(JSON.parse(makeLocal(()=>{}).toString()).version!==1) process.exit(1);"
+              "process.stdout.write('VOLPAROSSA managed Signal health 1\\n');")
+    with tempfile.TemporaryFile() as output:
+        subprocess.run([node, "--input-type=module", "--eval", script,
+                        package / "integration/signal-mail/protocol.mjs"],
+                       stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+                       env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, timeout=15, check=True)
+        if output.tell() != len(SIGNAL_HEALTH_OK):
+            raise ValueError("managed Signal runtime did not complete its self-check")
+        output.seek(0)
+        if output.read(len(SIGNAL_HEALTH_OK)) != SIGNAL_HEALTH_OK:
+            raise ValueError("managed Signal runtime returned an invalid self-check")
+
+
+def managed_health() -> dict[str, str]:
+    record = managed_record_path()
+    if record is None:
+        raise ValueError("managed Mail health requires an enrolled package")
+    release = json.loads(managed_bytes(record, 4096, private=True))
+    if (release.get("addon_version") != managed_addon_version()
+            or any(not isinstance(release.get(name), str) or not re.fullmatch(r"[0-9a-f]{64}", release[name])
+                   for name in ("sha256", "xpi_sha256"))):
+        raise ValueError("managed Mail release cannot identify its installation")
+    package = record.parent / "package"
+    enrolled = json.loads(managed_bytes(record.parent.parent / "enrollment.json", 4096, private=True))
+    if set(enrolled) != {"profile", "profile_device", "profile_inode", "policy"}:
+        raise ValueError("invalid managed Mail enrollment")
+    profile = Path(enrolled["profile"])
+    info = profile.lstat()
+    if (not profile.is_absolute() or profile.resolve(strict=True) != profile
+            or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
+            or type(enrolled["profile_device"]) is not int or type(enrolled["profile_inode"]) is not int
+            or (info.st_dev, info.st_ino) != (enrolled["profile_device"], enrolled["profile_inode"])):
+        raise ValueError("managed Mail profile identity changed")
+    result = "failed"
+    try:
+        for xpi in (package / "volparossa-peer-draft.xpi",
+                    profile / "extensions/volparossa-peer-draft@volparossa.local.xpi"):
+            if (xpi.resolve(strict=True) != xpi
+                    or hashlib.sha256(managed_bytes(xpi, 2 * 1024 * 1024)).hexdigest() != release["xpi_sha256"]):
+                raise ValueError("managed Mail installed extension differs from the selected build")
+        signal_runtime_check(package)
+        result = "passed"
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        result = "failed"
+    receipt = {"release_sha256": release["sha256"], "xpi_sha256": release["xpi_sha256"],
+               "addon_version": release["addon_version"], "result": result, "checked_at_unix": int(time.time())}
+    with tempfile.TemporaryDirectory(dir=record.parent) as temp:
+        candidate = Path(temp) / "health.json"
+        with candidate.open("xb") as output:
+            os.fchmod(output.fileno(), 0o600)
+            output.write(json.dumps(receipt, sort_keys=True).encode("ascii"))
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(candidate, record.parent / "health.json")
+    fd = os.open(record.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return {"status": "managed_health_" + result}
+
+
 def process(operation, mime):
+    if operation == HEALTH:
+        return managed_health()
     # Each saved original has a stable operation ID across popup and process restarts.
     selection = hashlib.sha256(b"VOLPAROSSA Thunderbird saved draft v1\0" + mime).hexdigest()
     if operation == REVIEW:

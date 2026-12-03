@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -274,3 +275,128 @@ class PeerDraft(unittest.TestCase):
                 record.write_text(json.dumps({"managed_protocol": 1, "addon_version": "0.1.6"}))
                 record.chmod(0o600)
                 self.assertEqual(host.managed_addon_version(), "0.1.6")
+
+
+class ManagedHealth(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.package = self.root / "current/package"
+        self.package.mkdir(mode=0o700, parents=True)
+        self.profile = self.root / "profile"
+        self.profile.mkdir(mode=0o700)
+        (self.profile / "extensions").mkdir(mode=0o700)
+        self.xpi = self.profile / "extensions/volparossa-peer-draft@volparossa.local.xpi"
+        self.xpi.write_bytes(b"synthetic installed add-on bytes")
+        self.xpi.chmod(0o600)
+        selected_xpi = self.package / "volparossa-peer-draft.xpi"
+        selected_xpi.write_bytes(self.xpi.read_bytes())
+        selected_xpi.chmod(0o600)
+        self.release = {"managed_protocol": 1, "addon_version": "0.1.7", "sha256": "a" * 64,
+                        "xpi_sha256": hashlib.sha256(self.xpi.read_bytes()).hexdigest()}
+        self.record = self.package.parent / "release.json"
+        self.record.write_text(json.dumps(self.release))
+        self.record.chmod(0o600)
+        identity = self.profile.stat()
+        self.enrollment = self.root / "enrollment.json"
+        self.enrollment.write_text(json.dumps({"profile": str(self.profile), "profile_device": identity.st_dev,
+                                               "profile_inode": identity.st_ino, "policy": str(self.root / "policy")}))
+        self.enrollment.chmod(0o600)
+        self.health = self.package.parent / "health.json"
+        self.health.write_text("previous receipt")
+        self.health.chmod(0o600)
+        self.node = self.root / "node"
+        self.node.write_text("synthetic selected Node runtime")
+        self.node.chmod(0o700)
+        binding = self.root / "org.volparossa.peer_mail.node"
+        binding.symlink_to(self.node)
+        binding.with_suffix(".lock").touch(mode=0o600)
+        module = self.root / host.SIGNAL_MODULE
+        module.parent.mkdir(parents=True)
+        module.write_bytes(b"synthetic native module identity")
+        module.chmod(0o600)
+        self.module = module
+        self.enterContext(patch.object(host, "SENDER", self.package / "integration/peer-mail/send_selected.py"))
+        self.enterContext(patch.object(host, "NODE", binding))
+        self.enterContext(patch.object(host, "SIGNAL_MODULE_SHA256", hashlib.sha256(module.read_bytes()).hexdigest()))
+        self.runtime = self.enterContext(patch.object(host.subprocess, "run", side_effect=self.complete_runtime_check))
+        self.request = {"version": 1, "operation": host.HEALTH, "addon_version": "0.1.7"}
+
+    def complete_runtime_check(self, *args, **kwargs):
+        kwargs["stdout"].write(b"VOLPAROSSA managed Signal health 1\n")
+        return subprocess.CompletedProcess(args[0], 0)
+
+    def exchange(self, request=None):
+        raw = json.dumps(self.request if request is None else request).encode()
+        input_stream = SimpleNamespace(buffer=io.BytesIO(struct.pack("=I", len(raw)) + raw))
+        output_stream = SimpleNamespace(buffer=io.BytesIO())
+        with patch.object(host.sys, "stdin", input_stream), patch.object(host.sys, "stdout", output_stream):
+            previous_umask = os.umask(0o077)
+            try:
+                host.main()
+            finally:
+                os.umask(previous_umask)
+        result = output_stream.buffer.getvalue()
+        self.assertEqual(struct.unpack("=I", result[:4])[0], len(result) - 4)
+        return json.loads(result[4:])
+
+    def test_matching_native_request_checks_the_selected_runtime_and_publishes_private_health(self):
+        with patch.dict(os.environ, {"NODE_OPTIONS": "unsafe options", "NODE_PATH": "/unsafe/modules"}):
+            self.assertEqual(self.exchange(), {"status": "managed_health_passed"})
+        receipt = json.loads(self.health.read_bytes())
+        self.assertEqual(set(receipt), {"release_sha256", "xpi_sha256", "addon_version", "result", "checked_at_unix"})
+        self.assertEqual(receipt["release_sha256"], self.release["sha256"])
+        self.assertEqual(receipt["xpi_sha256"], self.release["xpi_sha256"])
+        self.assertEqual(receipt["addon_version"], "0.1.7")
+        self.assertEqual(receipt["result"], "passed")
+        self.assertIs(type(receipt["checked_at_unix"]), int)
+        self.assertGreater(receipt["checked_at_unix"], 0)
+        self.assertEqual(self.health.stat().st_mode & 0o777, 0o600)
+        args, kwargs = self.runtime.call_args
+        self.assertEqual(args[0][0], self.node)
+        self.assertEqual(args[0][-1], self.package / "integration/signal-mail/protocol.mjs")
+        self.assertEqual(kwargs["env"], {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+        self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+        self.assertEqual(set(self.package.parent.iterdir()), {self.package, self.record, self.health})
+
+    def test_unsupported_health_frames_preserve_the_previous_receipt(self):
+        cases = [self.request | {"addon_version": "0.1.6"}, self.request | {"message": "private content"},
+                 self.request | {"version": True}, {"version": 1, "operation": host.HEALTH}]
+        for request in cases:
+            with self.subTest(request=request):
+                self.assertEqual(self.exchange(request), {"status": "unconfirmed"})
+                self.assertEqual(self.health.read_text(), "previous receipt")
+        self.runtime.assert_not_called()
+
+    def test_unidentified_release_and_changed_enrollment_preserve_the_previous_receipt(self):
+        self.record.write_text(json.dumps({key: value for key, value in self.release.items() if key != "xpi_sha256"}))
+        self.assertEqual(self.exchange(), {"status": "unconfirmed"})
+        self.record.write_text(json.dumps(self.release))
+        self.profile.rename(self.root / "old-profile")
+        self.profile.mkdir(mode=0o700)
+        self.assertEqual(self.exchange(), {"status": "unconfirmed"})
+        self.assertEqual(self.health.read_text(), "previous receipt")
+        self.runtime.assert_not_called()
+
+    def test_wrong_installed_xpi_and_absent_native_module_publish_failed_health(self):
+        self.xpi.write_bytes(b"other installed add-on")
+        self.assertEqual(self.exchange(), {"status": "managed_health_failed"})
+        self.assertEqual(json.loads(self.health.read_bytes())["result"], "failed")
+        self.xpi.write_bytes((self.package / "volparossa-peer-draft.xpi").read_bytes())
+        self.module.unlink()
+        self.assertEqual(self.exchange(), {"status": "managed_health_failed"})
+        self.assertEqual(json.loads(self.health.read_bytes())["result"], "failed")
+        self.runtime.assert_not_called()
+
+    def test_runtime_failure_can_recover_on_the_same_release(self):
+        self.runtime.side_effect = subprocess.TimeoutExpired("selected runtime", 15)
+        self.assertEqual(self.exchange(), {"status": "managed_health_failed"})
+        self.assertEqual(json.loads(self.health.read_bytes())["result"], "failed")
+        self.runtime.side_effect = self.complete_runtime_check
+        self.assertEqual(self.exchange(), {"status": "managed_health_passed"})
+        self.assertEqual(json.loads(self.health.read_bytes())["result"], "passed")
+
+    def test_silent_successful_runtime_does_not_confirm_health(self):
+        self.runtime.side_effect = None
+        self.runtime.return_value = subprocess.CompletedProcess([], 0)
+        self.assertEqual(self.exchange(), {"status": "managed_health_failed"})
+        self.assertEqual(json.loads(self.health.read_bytes())["result"], "failed")
