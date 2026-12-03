@@ -7,10 +7,23 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from smoke_thunderbird_stalwart import stage_thunderbird
+
+
+def recovery_fixture(previous, current, destination):
+    with zipfile.ZipFile(current) as candidate:
+        major, minor, patch = (int(part) for part in json.loads(candidate.read("manifest.json"))["version"].split("."))
+    with zipfile.ZipFile(previous) as retained, zipfile.ZipFile(destination, "x") as recovery:
+        assert all(not name.upper().startswith("META-INF/") for name in retained.namelist())
+        manifest = json.loads(retained.read("manifest.json"))
+        manifest["version"] = f"{major}.{minor}.{patch + 1}"
+        for member in retained.infolist():
+            contents = json.dumps(manifest).encode() if member.filename == "manifest.json" else retained.read(member)
+            recovery.writestr(member, contents)
 
 
 def delivery_mounts(args, tmp):
@@ -77,10 +90,20 @@ def run(args):
                 package(xpi)
             mounts.append((xpi, "/opt/peer-draft.xpi"))
         if args.upgrade_from:
-            mounts.append((args.upgrade_from.resolve(strict=True), "/opt/previous-paired-mail"))
+            previous = args.upgrade_from.resolve(strict=True)
+            mounts.append((previous, "/opt/previous-paired-mail"))
+            if args.managed_upgrade:
+                recovery = tmp / "synthetic-recovery.xpi"
+                recovery_fixture(previous / xpi.name, xpi, recovery)
+                mounts.append((recovery, "/opt/synthetic-recovery.xpi"))
         guest = "thunderbird_peer_draft_guest.py" if draft else "peer_mail_guest.py"
         for source, dest in mounts:
             cmd.extend(("--ro-bind", str(source), dest))
+        if args.managed_upgrade:
+            policy = tmp / "thunderbird/distribution"
+            policy.mkdir(mode=0o700, exist_ok=True)
+            assert not policy.is_symlink() and not (policy / "policies.json").exists()
+            cmd.extend(("--bind", str(policy), "/opt/thunderbird/distribution"))
         if not args.compose_review:
             cmd.extend(("--bind", str(store), "/var/lib/volparossa-mail"))
         cmd.extend(("--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
@@ -89,6 +112,8 @@ def run(args):
             cmd.append("--compose-review")
             if args.upgrade_from:
                 cmd.append("--upgrade")
+            if args.managed_upgrade:
+                cmd.append("--managed-upgrade")
         elif args.compose:
             cmd.append("--compose")
         timeout = 150 if args.upgrade_from else 100 if args.compose_review else 360 if args.compose else 300
@@ -98,7 +123,10 @@ def run(args):
         if args.compose_review:
             assert all(receipt[key] is True for key in
                        ("saved_local_review", "returned_to_main_review", "unpaired_send_disabled"))
-            if args.upgrade_from:
+            if args.managed_upgrade:
+                assert receipt["policy_installed_exact_xpi"] is True
+                assert receipt["higher_version_recovery_preserved_draft"] is True
+            elif args.upgrade_from:
                 assert receipt["upgrade_and_rollback_preserved_draft"] is True
             return receipt
         if draft:
@@ -125,6 +153,7 @@ if __name__ == "__main__":
     kind.add_argument("--compose-review", action="store_true", help="check the native compose and saved draft reviews")
     parser.add_argument("--bundle-root", type=Path, help="unpacked Linux bundle with locked npm dependencies")
     parser.add_argument("--upgrade-from", type=Path, help="unpacked released Linux bundle used by the compose review")
+    parser.add_argument("--managed-upgrade", action="store_true", help="use Thunderbird's local ExtensionSettings policy")
     for name in ("node", "thunderbird-archive", "xvfb"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--stalwart", type=Path)
@@ -134,4 +163,6 @@ if __name__ == "__main__":
         parser.error("--stalwart and --core-dir are required for delivery trials")
     if args.upgrade_from and (not args.compose_review or not args.bundle_root):
         parser.error("--upgrade-from requires --compose-review and --bundle-root")
+    if args.managed_upgrade and not args.upgrade_from:
+        parser.error("--managed-upgrade requires --upgrade-from")
     print(json.dumps(run(args), sort_keys=True))
