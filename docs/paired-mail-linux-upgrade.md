@@ -279,7 +279,7 @@ updater="$HOME/.local/lib/volparossa-mail-update"
 install -d -m 0700 "$updater/scripts" "$HOME/.config/systemd/user" "$HOME/.config/volparossa"
 python3.12 -m venv "$updater/python"
 "$updater/python/bin/python" -m pip install --only-binary=:all: --require-hashes -r tests/update/requirements.txt
-install -m 0644 scripts/{mail_update_tick,mail_update,mail_managed_install,peer_draft_install}.py "$updater/scripts/"
+install -m 0644 scripts/{mail_update_tick,mail_update,mail_managed_install,peer_draft_install,mail_core_socket}.py "$updater/scripts/"
 install -m 0644 packaging/systemd/user/volparossa-mail-update.{service,timer} "$HOME/.config/systemd/user/"
 ```
 

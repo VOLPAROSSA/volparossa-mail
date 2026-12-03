@@ -282,6 +282,9 @@ the Inbox after a lost import reply. Public Internet reception remains open.
 
 ## Source development
 
+The [shared Core setup command](docs/shared-core-linux.md) checks an installed
+Debian Core and prepares the private connection config used by contact pairing.
+
 Thunderbird is pinned to **157.0**, commit
 `c747bb0160f873ab78692b2450612b232d38c30e`; its paired Gecko revision is recorded in
 [`patches/thunderbird-source.json`](patches/thunderbird-source.json).

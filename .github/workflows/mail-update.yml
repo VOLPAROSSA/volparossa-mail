@@ -10,6 +10,9 @@ on:
       - 'scripts/mail_update_feed.py'
       - 'scripts/mail_managed_install.py'
       - 'scripts/mail_update_tick.py'
+      - 'scripts/mail_core_socket.py'
+      - 'scripts/mail_core_setup.py'
+      - 'tests/test_mail_core_setup.py'
       - 'scripts/peer_draft_install.py'
       - 'packaging/systemd/user/**'
       - 'tests/update/**'
@@ -22,6 +25,9 @@ on:
       - 'scripts/mail_update_feed.py'
       - 'scripts/mail_managed_install.py'
       - 'scripts/mail_update_tick.py'
+      - 'scripts/mail_core_socket.py'
+      - 'scripts/mail_core_setup.py'
+      - 'tests/test_mail_core_setup.py'
       - 'scripts/peer_draft_install.py'
       - 'packaging/systemd/user/**'
       - 'tests/update/**'
@@ -52,6 +58,8 @@ jobs:
         run: |
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
             "$UPDATE_PYTHON" -I -B -m unittest discover -s tests/update -v
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+            "$UPDATE_PYTHON" -I -B -m unittest discover -s tests -p test_mail_core_setup.py -v
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.19.0'

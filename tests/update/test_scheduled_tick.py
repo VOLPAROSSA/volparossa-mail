@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import mail_update_tick as scheduled
+import mail_core_socket
 
 
 class ScheduledTick(unittest.TestCase):
@@ -189,8 +190,8 @@ class ScheduledTick(unittest.TestCase):
             with (
                 self.subTest(case=label),
                 patch.object(Path, "lstat", autospec=True, side_effect=(installed | overrides).__getitem__),
-                patch.object(scheduled.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=agent)),
-                patch.object(scheduled.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=operators)),
+                patch.object(mail_core_socket.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=agent)),
+                patch.object(mail_core_socket.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=operators)),
                 patch.object(os, "getuid", return_value=500),
                 patch.object(os, "getegid", return_value=primary),
                 patch.object(os, "getgroups", return_value=groups),
