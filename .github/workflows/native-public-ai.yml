@@ -140,8 +140,8 @@ jobs:
             "$(command -v python3)" -B tests/thunderbird_compose_review_smoke.py \
             --archive build/compose-review/thunderbird.tar.xz --before build/compose-review/before \
             --after build/compose-review/after --node "$(command -v node)" \
-            --output build/compose-review/captures > build/compose-review/receipt.json
-          jq -e '.passed and .saved_local_review and .profiles_removed' build/compose-review/receipt.json
+            --output build/compose-review/captures --check-return > build/compose-review/receipt.json
+          jq -e '.passed and .saved_local_review and .returned_to_main_review and .profiles_removed' build/compose-review/receipt.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:

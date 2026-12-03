@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from smoke_thunderbird_stalwart import PREFERENCES, port_open, retire, stage_thunderbird
 from thunderbird_composed_draft import (COMPOSE, COMPOSE_WINDOW, FOLDER, REVIEW_WINDOW, SAVED_VERSION,
-    allow_compose_review, click_compose_review, compose_review_page, wait_compose_review)
+    allow_compose_review, click_compose_review, compose_review_page, save_in_composer, wait_compose_review)
 from thunderbird_import_ui import Display, Marionette, wait_for
-from thunderbird_peer_draft_guest import manager_active
+from thunderbird_peer_draft_guest import CREATE, MESSAGE, PANE, UNPAIRED_REVIEW, manager_active, review
 
 ADDON = "volparossa-peer-draft@volparossa.local"
 PAIRED = "The recipient is paired. Send this saved version, including its attachments, into private custody."
@@ -44,7 +44,7 @@ def emit(driver, output, label, theme, *, compose=False, width=0):
     return hashlib.sha256(png).hexdigest()
 
 
-def browser(work, bundle, arm, theme, node, output):
+def browser(work, bundle, arm, theme, node, output, check_return):
     print(arm, theme, "profile", file=sys.stderr, flush=True)
     home, profile, runtime = (work / f"{arm}-{theme}-{name}" for name in ("home", "profile", "runtime"))
     for path in (home, profile, runtime):
@@ -85,7 +85,8 @@ def browser(work, bundle, arm, theme, node, output):
                 try:
                     if driver.chrome("return document.elementFromPoint(850,20)?.tagName.toLowerCase()==='account-hub-container'"):
                         screen.click(938, 206)
-                    result = observe(driver, screen, work, arm, theme, output)
+                    result = observe_return(driver, screen, work) if check_return else observe(
+                        driver, screen, work, arm, theme, output)
                 finally:
                     screen.x.XCloseDisplay(screen.display)
                 driver.chrome(COMPOSE_WINDOW + "if (w) { w.gContentChanged=false; w.close(); }")
@@ -94,6 +95,42 @@ def browser(work, bundle, arm, theme, node, output):
             return result
         finally:
             assert retire(client)
+
+
+def observe_return(driver, screen, work):
+    wait_for(lambda: driver.chrome(PANE + "return !!pane?.folderPane"))
+    uri, _ = save_in_composer(driver, screen, work / "attachment.bin")
+    print("saved composition and closed the new review", file=sys.stderr, flush=True)
+    address = "unpaired@example.test"
+    unpaired = work / "unpaired.eml"
+    unpaired.write_bytes(MESSAGE.replace(b"Private peer acceptance", b"Unpaired review")
+                           .replace(b"peer-test@example.test", b"unpaired-draft@example.test")
+                           .replace(b"owner@volparossa.test", address.encode()))
+    assert driver.chrome(CREATE, str(unpaired)) == uri
+    driver.chrome("""
+        window.qaMainToolbarClicks=0;
+        document.addEventListener("click", event=>{
+            if (event.composedPath().some(node=>node.getAttribute?.("extension")===arguments[0])) {
+                window.qaMainToolbarClicks++;
+            }
+        },true);
+    """, ADDON)
+    try:
+        review(driver, screen, uri, "Unpaired review", "unpaired-draft@example.test",
+               after=UNPAIRED_REVIEW, recipient=address, send_enabled=False)
+    except TimeoutError:
+        state = driver.chrome("""
+            const tab=document.getElementById("tabmail")?.currentTabInfo;
+            const button=document.querySelector("button[extension]");
+            const box=button?.getBoundingClientRect();
+            return {clicks:window.qaMainToolbarClicks, mainFocused:Services.focus.activeWindow===window,
+                normalWindows:[...Services.wm.getEnumerator("mail:3pane")].length,
+                reviewOpen:tab?.browser?.currentURI.scheme==="moz-extension",
+                toolbarHit:!!box && document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)===button};
+        """)
+        print(json.dumps(state, sort_keys=True), file=sys.stderr, flush=True)
+        raise
+    return {}
 
 
 def capture_review(driver, output, theme, mode):
@@ -179,7 +216,8 @@ def main(args):
         stage_thunderbird(args.archive, work, pins)
         (work / "attachment.bin").write_bytes(bytes(range(8)))
         os.environ["DISPLAY"] = ":143"
-        with subprocess.Popen(["/usr/bin/Xvfb", ":143", "-screen", "0", "1600x1000x24", "-nolisten", "tcp"],
+        display = "1280x960x24" if args.check_return else "1600x1000x24"
+        with subprocess.Popen(["/usr/bin/Xvfb", ":143", "-screen", "0", display, "-nolisten", "tcp"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True) as x:
             try:
                 wait_for(lambda: Path("/tmp/.X11-unix/X143").exists())
@@ -188,15 +226,19 @@ def main(args):
                     try:
                         wait_for(lambda: manager_active(manager))
                         hashes = {}
-                        for theme in ("light", "dark"):
-                            for arm, bundle in (("before", args.before), ("after", args.after)):
-                                hashes.update(browser(work, bundle.resolve(), arm, theme, args.node.resolve(), args.output))
+                        themes = ("light",) if args.check_return else ("light", "dark")
+                        arms = (("after", args.after),) if args.check_return else (("before", args.before), ("after", args.after))
+                        for theme in themes:
+                            for arm, bundle in arms:
+                                hashes.update(browser(work, bundle.resolve(), arm, theme, args.node.resolve(),
+                                                      args.output, args.check_return))
                     finally:
                         assert retire(manager)
             finally:
                 assert retire(x)
     assert not work.exists()
-    print(json.dumps({"passed": True, "before_and_after": True, "saved_local_review": True,
+    print(json.dumps({"passed": True, "before_and_after": not args.check_return,
+                      "returned_to_main_review": args.check_return, "saved_local_review": True,
                       "profiles_removed": True, "screenshots": hashes}, sort_keys=True))
 
 
@@ -204,4 +246,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     for arg in ("archive", "before", "after", "node", "output"):
         parser.add_argument("--" + arg, required=True, type=Path)
+    parser.add_argument("--check-return", action="store_true")
     main(parser.parse_args())
