@@ -28,6 +28,15 @@ binds the configuration and tested binary to the original
 [build receipt](postfix-gateway-46960410903/compiled.json). A public deployment
 needs its own listener, DNS and delivery checks.
 
+A [follow-up trial](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/47014729304)
+through the same gateway opened the recovered message in a fresh Thunderbird
+157.0 profile. Thunderbird was closed during submission. After recovery,
+it read the expected Message-ID, subject and body from the ordinary Inbox
+over authenticated IMAPS. The profile was removed after the client exited.
+The [gateway and Inbox receipt](postfix-native-inbox-47014729304/postfix-gateway.json)
+and [build receipt](postfix-native-inbox-47014729304/compiled.json) bind the
+test to the original configuration, server executable and Thunderbird archive.
+
 ## AI installation beside paired Mail
 
 Native Thunderbird 157.0 installed the published paired Mail alpha first and
