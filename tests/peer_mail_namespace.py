@@ -76,6 +76,8 @@ def run(args):
                 xpi = tmp / "peer-draft.xpi"
                 package(xpi)
             mounts.append((xpi, "/opt/peer-draft.xpi"))
+        if args.upgrade_from:
+            mounts.append((args.upgrade_from.resolve(strict=True), "/opt/previous-paired-mail"))
         guest = "thunderbird_peer_draft_guest.py" if draft else "peer_mail_guest.py"
         for source, dest in mounts:
             cmd.extend(("--ro-bind", str(source), dest))
@@ -85,15 +87,19 @@ def run(args):
                     "--", "/usr/bin/python3", "-B", "/mail/tests/" + guest))
         if args.compose_review:
             cmd.append("--compose-review")
+            if args.upgrade_from:
+                cmd.append("--upgrade")
         elif args.compose:
             cmd.append("--compose")
-        timeout = 100 if args.compose_review else 360 if args.compose else 300
+        timeout = 150 if args.upgrade_from else 100 if args.compose_review else 360 if args.compose else 300
         result = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, timeout=timeout,
                                 preexec_fn=lambda: os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2]))
         receipt = json.loads(result.stdout)
         if args.compose_review:
             assert all(receipt[key] is True for key in
                        ("saved_local_review", "returned_to_main_review", "unpaired_send_disabled"))
+            if args.upgrade_from:
+                assert receipt["upgrade_and_rollback_preserved_draft"] is True
             return receipt
         if draft:
             assert receipt["native_toolbar_and_send_clicked"] and receipt["fetched_messages"] == 1
@@ -118,6 +124,7 @@ if __name__ == "__main__":
     kind.add_argument("--draft", action="store_true", help="select and send a local draft in native Thunderbird")
     kind.add_argument("--compose-review", action="store_true", help="check the native compose and saved draft reviews")
     parser.add_argument("--bundle-root", type=Path, help="unpacked Linux bundle with locked npm dependencies")
+    parser.add_argument("--upgrade-from", type=Path, help="unpacked released Linux bundle used by the compose review")
     for name in ("node", "thunderbird-archive", "xvfb"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--stalwart", type=Path)
@@ -125,4 +132,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not args.compose_review and (args.stalwart is None or args.core_dir is None):
         parser.error("--stalwart and --core-dir are required for delivery trials")
+    if args.upgrade_from and (not args.compose_review or not args.bundle_root):
+        parser.error("--upgrade-from requires --compose-review and --bundle-root")
     print(json.dumps(run(args), sort_keys=True))
