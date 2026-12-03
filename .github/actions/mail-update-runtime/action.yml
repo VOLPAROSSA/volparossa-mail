@@ -1,0 +1,21 @@
+name: Prepare the isolated Mail update runtime
+description: Fetch hashed wheels and install them in a runner-local environment without network access
+outputs:
+  python:
+    description: Python executable with the pinned Mail update dependencies
+    value: ${{ steps.runtime.outputs.python }}
+runs:
+  using: composite
+  steps:
+    - id: runtime
+      shell: bash
+      run: |
+        runtime=$(mktemp -d "$RUNNER_TEMP/mail-update.XXXXXXXX")
+        python -m pip download --only-binary=:all: --require-hashes \
+          --dest "$runtime/wheels" -r tests/update/requirements.txt
+        python -m venv "$runtime/env"
+        python="$runtime/env/bin/python"
+        sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+          "$python" -m pip install --no-index --only-binary=:all: --require-hashes \
+          --find-links "$runtime/wheels" -r tests/update/requirements.txt
+        printf 'python=%s\n' "$python" >> "$GITHUB_OUTPUT"

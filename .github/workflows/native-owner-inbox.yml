@@ -10,13 +10,17 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - '.github/actions/mail-update-runtime/action.yml'
       - '.github/workflows/native-owner-inbox.yml'
       - 'docs/paired-mail-linux.md'
       - 'extensions/volparossa-mail-host/**'
       - 'extensions/volparossa-peer-draft/**'
       - 'scripts/peer_draft_install.py'
+      - 'scripts/mail_update.py'
       - 'tests/thunderbird_peer_draft_guest.py'
       - 'tests/thunderbird_composed_draft.py'
+      - 'tests/update/mail_feed_fixture.py'
+      - 'tests/update/requirements.txt'
       - 'scripts/*stalwart*.py'
       - 'scripts/export_mail_custody.py'
       - 'scripts/thunderbird_*.py'
@@ -33,6 +37,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  PAIRED_CORE_REVISION: e5242afee22cd5edd4305a1b37bd2f3c199786d1
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.public_ai_only && '-public-ai' || '' }}
@@ -108,14 +115,37 @@ jobs:
           jq -e '.saved_local_review and .returned_to_main_review and .unpaired_send_disabled
             and .upgrade_and_rollback_preserved_draft' build/compose-review.json
 
-      - name: Verify local Thunderbird policy upgrade and forward recovery
+      - id: update-runtime
+        uses: ./.github/actions/mail-update-runtime
+
+      - name: Verify the signed package through Thunderbird policy installation and recovery
+        env:
+          UPDATE_PYTHON: ${{ steps.update-runtime.outputs.python }}
         run: |
+          authority="$RUNNER_TEMP/managed-mail-feed"
+          state="$RUNNER_TEMP/managed-mail-state"
+          archive=build/volparossa-paired-mail-linux.tar.gz
+          revision=$(git rev-parse HEAD)
+          sha=$(sha256sum "$archive" | cut -d' ' -f1)
+          offline=(sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs)
+          "${offline[@]}" "$UPDATE_PYTHON" -I -B tests/update/mail_feed_fixture.py \
+            --bundle "$archive" --output "$authority" --source-revision "$revision" --core-revision "$PAIRED_CORE_REVISION"
+          prepared=$("${offline[@]}" "$UPDATE_PYTHON" -I -B scripts/mail_update.py \
+            --trusted-root "$authority/root.json" --feed "$authority/feed" --state "$state" \
+            --core-revision "$PAIRED_CORE_REVISION" --min-sequence 1 --prepare-package)
+          package=$(jq -er --arg path "$state/packages/$sha" --arg revision "$revision" \
+            'select(.state == "prepared" and .source_revision == $revision and .package == $path) | .package' <<<"$prepared")
+          xpi_sha=$(sha256sum "$package/volparossa-peer-draft.xpi" | cut -d' ' -f1)
+          jq -e --arg sha "$sha" --arg xpi "$xpi_sha" \
+            'select(.sha256 == $sha and .sequence == 1) | del(.package) | .xpi_sha256 = $xpi' \
+            <<<"$prepared" > build/managed-update-stage.json
           python3 -B tests/peer_mail_namespace.py --compose-review --managed-upgrade \
-            --bundle-root build/paired-mail-linux --node "$(command -v node)" \
+            --bundle-root "$package" --node "$(command -v node)" \
             --upgrade-from build/previous-paired-mail \
             --thunderbird-archive build/thunderbird.tar.xz --xvfb /usr/bin/Xvfb \
             > build/managed-upgrade.json
-          jq -e '.policy_installed_exact_xpi and .higher_version_recovery_preserved_draft' build/managed-upgrade.json
+          jq -e --arg xpi "$xpi_sha" '.policy_installed_exact_xpi and .higher_version_recovery_preserved_draft
+            and .policy_installed_xpi_sha256 == $xpi' build/managed-upgrade.json
 
       - name: Keep the native draft review receipt
         if: ${{ !cancelled() && hashFiles('build/compose-review.json') != '' }}
@@ -125,6 +155,7 @@ jobs:
           path: |
             build/compose-review.json
             build/managed-upgrade.json
+            build/managed-update-stage.json
             build/volparossa-paired-mail-linux.tar.gz.sha256
           if-no-files-found: error
           retention-days: 14
@@ -154,7 +185,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: VOLPAROSSA/volparossa
-          ref: e5242afee22cd5edd4305a1b37bd2f3c199786d1
+          ref: ${{ env.PAIRED_CORE_REVISION }}
           path: build/paired-core
           persist-credentials: false
 
@@ -164,7 +195,7 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: '0'
           CARGO_INCREMENTAL: '0'
         run: |
-          test "$(git rev-parse HEAD)" = e5242afee22cd5edd4305a1b37bd2f3c199786d1
+          test "$(git rev-parse HEAD)" = "$PAIRED_CORE_REVISION"
           rustup toolchain install 1.89.0 --profile minimal
           cargo +1.89.0 fetch --locked --target x86_64-unknown-linux-gnu
           cargo +1.89.0 build --locked --offline -p volparossa --bin volparossa --example mailbox-provider-pair
