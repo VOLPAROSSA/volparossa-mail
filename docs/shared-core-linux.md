@@ -5,7 +5,7 @@ and Node runtimes, the shared Core packages and the installer. Get the
 `mail-app-candidate-*` artifact and its checksum through the authenticated
 development channel. Open the artifact and run these commands from the directory
 containing the installer archive and its checksum.
-[Tested Mail and Cloud installer artifacts](https://github.com/VOLPAROSSA/volparossa/actions/runs/47151089572/attempts/1)
+[Tested Mail and Cloud installer artifacts](https://github.com/VOLPAROSSA/volparossa/actions/runs/47172819652/attempts/1)
 
 ```sh
 sha256sum --check volparossa-mail-debian13-amd64.tar.gz.sha256
@@ -18,11 +18,15 @@ The first installer command previews the APT transaction. Installation requests
 administrator authorization. It reuses a compatible Core, installs Core and its
 matching DNS worker when absent, and refuses an incompatible installation. APT
 uses the system's configured Debian sources for ordinary dependencies.
+Run `./installer/volparossa-app-install --check-core` for the compatibility
+report. If it reports `unmanaged_core_installation`, resolve the existing
+manual installation before proceeding. The installer preserves its files.
 
 Open **VOLPAROSSA Mail** from the app menu. It creates its private default profile
 and opens the Thunderbird email account form. Core operator permissions and
 network participation require explicit setup.
 [Native first-launch test](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/47150026737/attempts/1)
+· [SMTP and IMAP test of the packaged Thunderbird](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/47169557774/attempts/1)
 
 ## Configure Core for paired delivery
 
