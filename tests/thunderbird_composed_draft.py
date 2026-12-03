@@ -124,11 +124,18 @@ def allow_compose_review(driver, screen):
     wait_compose_review(driver, "permission")
     wait_for(lambda: driver.page('return document.getElementById("send").textContent') == "Allow compose access")
     screen.click(*driver.page(CENTER, "#send"))
-    wait_for(lambda: driver.chrome("""
+    allow = wait_for(lambda: driver.chrome("""
         const n=document.getElementById("addon-webext-permissions-notification");
-        return n?.getBoundingClientRect().width>0 && n.getAttribute("buttonlabel")==="Allow";
+        const button=n?.button || n?.querySelector(".popup-notification-primary-button");
+        const r=button?.getBoundingClientRect();
+        if (!r?.width || n.getAttribute("buttonlabel")!=="Allow") return null;
+        const s=button.screenX;
+        return Number.isFinite(s) && Number.isFinite(button.screenY)
+            ? [(s+r.width/2)*devicePixelRatio,(button.screenY+r.height/2)*devicePixelRatio]
+            : [(mozInnerScreenX+r.x+r.width/2)*devicePixelRatio,
+               (mozInnerScreenY+r.y+r.height/2)*devicePixelRatio];
     """))
-    screen.click(949, 171)
+    screen.click(*allow)
     wait_for(lambda: driver.page('return document.getElementById("status").textContent') == COMPOSE_REVIEW_WAIT)
     assert driver.page('return document.getElementById("send").hidden')
     driver.chrome('const t=document.getElementById("tabmail"); t.closeTab(t.currentTabInfo);')
