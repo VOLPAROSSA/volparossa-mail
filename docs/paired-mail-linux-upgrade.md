@@ -94,3 +94,31 @@ and [0.1.4](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/470133725
 verified package checksums, reopened the same synthetic draft after upgrading
 and after rolling back to 0.1.2, and confirmed that the pairing, saved delivery
 state, Node binding and unrelated host registration were preserved.
+
+## Verified update staging in development
+
+The staging tool reads a TUF repository already retrieved into a local
+directory. It verifies the package for the Linux x86-64 paired Mail alpha
+without opening the archive. Keep the separately provisioned trusted root
+outside the retrieved feed. The feed contains TUF `metadata/` and `targets/`
+directories. The signed target
+`volparossa-paired-mail-linux-x86_64-alpha.tar.gz` carries a release sequence,
+Mail source revision and compatible Core revision. Supply the currently
+installed Core revision and the locally trusted minimum release sequence.
+[TUF client's verification workflow](https://theupdateframework.readthedocs.io/en/stable/api/tuf.ngclient.updater.html)
+
+The isolated CI trial uses Python 3.12 and the hashed dependencies in
+`tests/update/requirements.txt`. Run the following in that disposable
+environment with its provisioned root and signed fixture.
+
+```sh
+python -I -B scripts/mail_update.py \
+  --trusted-root "$TRUSTED_ROOT" --feed "$UPDATE_FEED" --state "$UPDATE_STATE" \
+  --core-revision "$CORE_REVISION" --min-sequence "$MINIMUM_MAIL_SEQUENCE"
+```
+
+The package and its receipt are written to the owner-only state directory.
+Keep that directory to preserve the trusted metadata and release sequence.
+Production root enrollment, peer distribution and automatic activation are
+separate implementation steps. Use the manual upgrade above for released
+archives.
