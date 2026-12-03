@@ -191,13 +191,18 @@ def signed_release(target: TargetFile, core_revision: str) -> dict:
     if target.path != TARGET:
         raise ReleaseError("paired Mail update unavailable")
     release = target.custom
-    if not isinstance(release, dict) or set(release) != {"sequence", "source_revision", "core_revision"}:
+    required = {"sequence", "source_revision", "core_revision"}
+    if not isinstance(release, dict) or set(release) not in (required, required | {"managed_protocol"}):
         raise ReleaseError("invalid paired Mail release metadata")
     if (type(release["sequence"]) is not int or release["sequence"] < 1
             or not isinstance(release["source_revision"], str)
             or not GIT_REVISION.fullmatch(release["source_revision"])
             or release["core_revision"] != core_revision):
         raise ReleaseError("invalid or incompatible paired Mail release")
+    if "managed_protocol" in release and (
+        type(release["managed_protocol"]) is not int or release["managed_protocol"] != 1
+    ):
+        raise ReleaseError("unsupported managed Mail release protocol")
     sha256 = target.hashes.get("sha256", "")
     if not SHA256.fullmatch(sha256) or not 0 < target.length <= MAX_PACKAGE_BYTES:
         raise ReleaseError("invalid paired Mail package size or digest")
@@ -247,7 +252,7 @@ def sync_metadata(path: Path) -> None:
 
 def stage_update(
     root: Path, feed: Path | PeerFeed, state: Path, core_revision: str, min_sequence: int,
-    *, prepare_package: bool = False,
+    *, prepare_package: bool = False, managed: Path | None = None,
 ) -> dict:
     if not GIT_REVISION.fullmatch(core_revision) or min_sequence < 1:
         raise ReleaseError("locally enrolled Core revision and release sequence required")
@@ -272,15 +277,27 @@ def stage_update(
             work = Path(work_dir)
             pin_bootstrap(state, work, state_fd, bootstrap)
             with update_feed(feed, work) as fetcher:
-                return verify_and_stage(
+                release = verify_and_stage(
                     fetcher, bootstrap, state, state_fd, work, core_revision, min_sequence,
-                    prepare_package=prepare_package,
+                    prepare_package=prepare_package or managed is not None,
+                    require_managed=managed is not None,
                 )
+            if managed is not None:
+                scripts = str(Path(__file__).resolve().parent)
+                sys.path.insert(0, scripts)
+                try:
+                    from mail_managed_install import activate_verified_bundle
+                finally:
+                    sys.path.remove(scripts)
+                archive = state / f'{release["sha256"]}.tar.gz'
+                prepared = state / "packages" / release["sha256"]
+                activate_verified_bundle(managed, archive, prepared, release)
+            return release
 
 
 def verify_and_stage(
     fetcher: FetcherInterface, bootstrap: bytes, state: Path, state_fd: int,
-    work: Path, core_revision: str, min_sequence: int, *, prepare_package: bool,
+    work: Path, core_revision: str, min_sequence: int, *, prepare_package: bool, require_managed: bool,
 ) -> dict:
     metadata = state / "metadata"
     owner_directory(metadata)
@@ -299,6 +316,8 @@ def verify_and_stage(
     release = signed_release(target, core_revision)
     if release["sequence"] < min_sequence:
         raise ReleaseError("paired Mail release is older than the local minimum")
+    if require_managed and release.get("managed_protocol") != 1:
+        raise ReleaseError("the signed release does not authorize managed selection")
 
     receipt = state / "staged.json"
     if receipt.exists():
@@ -350,6 +369,7 @@ def main() -> int:
     parser.add_argument("--core-revision", required=True)
     parser.add_argument("--min-sequence", required=True, type=int)
     parser.add_argument("--prepare-package", action="store_true", help="prepare the verified files for activation")
+    parser.add_argument("--managed-root", type=Path, help="select the verified package for an enrolled Thunderbird installation")
     args = parser.parse_args()
     peer_args = (args.core_cli, args.control_socket, args.peer_cache, args.peer_min_revision)
     if args.peer_publisher is not None and any(value is None for value in peer_args):
@@ -364,14 +384,16 @@ def main() -> int:
         )
         stage = stage_update(
             args.trusted_root, feed, args.state, args.core_revision, args.min_sequence,
-            prepare_package=args.prepare_package,
+            prepare_package=args.prepare_package, managed=args.managed_root,
         )
     except (exceptions.RepositoryError, exceptions.DownloadError, OSError, ValueError,
             TypeError, KeyError, zipfile.BadZipFile) as exc:
         print(f"Mail update refused: {exc}", file=sys.stderr)
         return 1
     result = {"state": "verified", **stage}
-    if args.prepare_package:
+    if args.managed_root is not None:
+        result.update(state="selected", package=str(args.managed_root / "current/package"))
+    elif args.prepare_package:
         result.update(state="prepared", package=str(args.state / "packages" / stage["sha256"]))
     print(json.dumps(result, sort_keys=True))
     return 0

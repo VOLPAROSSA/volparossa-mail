@@ -113,12 +113,12 @@ def pair(work, providers):
 
 
 @contextlib.contextmanager
-def launched(args):
+def launched(args, *, stderr=subprocess.DEVNULL):
     child = subprocess.Popen(
         args,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=stderr,
         start_new_session=True,
     )
     try:
@@ -486,10 +486,15 @@ def verify_managed_bundle(driver, profile, xpi, version):
     return digest(installed)
 
 
-def original_upgrade_draft(work, profile):
+def upgrade_draft_fixture(work):
     draft = work / "upgrade.eml"
     draft.write_bytes(MESSAGE.replace(b"Private peer acceptance", UPGRADE_SUBJECT.encode())
                       .replace(b"peer-test@example.test", UPGRADE_MESSAGE_ID.encode()))
+    return draft
+
+
+def original_upgrade_draft(work, profile):
+    draft = upgrade_draft_fixture(work)
     with sender_ui(profile, manage_windows=True) as (driver, screen):
         load_upgrade_addon(driver, PREVIOUS_XPI)
         uri = driver.chrome(CREATE, str(draft))
@@ -497,7 +502,7 @@ def original_upgrade_draft(work, profile):
     return uri
 
 
-def compose_review(work, upgrade=False, managed_upgrade=False):
+def prepare_review_profile(work):
     home, profile = prepare_sender_profile(work)
     owner = home / ".config/volparossa/mail"
     pairing = owner / "test-peer"
@@ -514,6 +519,85 @@ def compose_review(work, upgrade=False, managed_upgrade=False):
             "core": {field: str(owner / field) for field in ("executable", "socket", "identity", "passphrase")},
         }],
     }))
+    return home, profile, owner
+
+
+def verify_competing_thunderbird_start(profile):
+    from mail_managed_install import idle_profile
+
+    args = ["dbus-run-session", "--", "/opt/thunderbird/thunderbird", "--headless",
+            "--no-remote", "--profile", str(profile)]
+    with idle_profile(profile) as verify_profile_lock:
+        with launched(args, stderr=subprocess.PIPE) as contender:
+            _, stderr = contender.communicate(timeout=20)
+            assert contender.returncode == 0, (contender.returncode, stderr[-1500:])
+            assert b"Thunderbird is already running, but is not responding." in stderr, stderr[-1500:]
+        verify_profile_lock()
+
+
+def managed_selection(work, update_python, core_revision):
+    home, profile, owner = prepare_review_profile(work)
+    store = work / "managed-mail"
+    store.mkdir(mode=0o700)
+    (store / "current").mkdir(mode=0o700)
+    current = store / "current/package"
+    shutil.copytree(PREVIOUS_PACKAGE, current)
+    current.chmod(0o700)
+    shutil.copytree(ROOT / "integration/signal-mail/node_modules", store / "node_modules", symlinks=True)
+    installed = current / PREVIOUS_XPI.name
+    before_xpi = installed.read_bytes()
+    before_host = (current / "integration/peer-mail/thunderbird-host.py").read_bytes()
+    before_contacts = (owner / "address-book.json").read_bytes()
+    set_managed_bundle(installed)
+    before_policy = MANAGED_POLICY.read_bytes()
+    subprocess.run(["/usr/bin/python3", "-B", current / "scripts/peer_draft_install.py",
+                    "register", "--node", NODE], check=True, stdout=subprocess.DEVNULL, timeout=10)
+    manifest = home / ".mozilla/native-messaging-hosts/org.volparossa.peer_mail.json"
+    before_registration = manifest.read_bytes()
+    before_node = manifest.with_suffix(".node").readlink()
+    subprocess.run([update_python, "-I", "-B", ROOT / "scripts/mail_managed_install.py",
+                    "--root", store, "--profile", profile, "--policy", MANAGED_POLICY],
+                   check=True, stdout=subprocess.DEVNULL, timeout=15)
+    authority = Path("/opt/managed-mail-feed")
+    update = [update_python, "-I", "-B", ROOT / "scripts/mail_update.py",
+              "--trusted-root", authority / "root.json", "--feed", authority / "feed",
+              "--state", work / "update", "--core-revision", core_revision,
+              "--min-sequence", "1", "--managed-root", store]
+    original = upgrade_draft_fixture(work)
+    with sender_ui(profile, manage_windows=True) as (driver, screen):
+        verify_managed_bundle(driver, profile, installed, "0.1.2")
+        uri = driver.chrome(CREATE, str(original))
+        review_upgraded_draft(driver, screen, uri, "0.1.2", previous=True)
+        refused = subprocess.run(update, capture_output=True, timeout=35)
+        assert refused.returncode == 1 and refused.stderr.strip() in {
+            b"Mail update refused: the managed Thunderbird profile has an existing lock",
+            b"Mail update refused: the managed Thunderbird profile is still open",
+        }, "managed selection must refuse the running native Thunderbird profile"
+        assert installed.read_bytes() == before_xpi
+    verify_competing_thunderbird_start(profile)
+    selected = subprocess.run(update, capture_output=True, timeout=35)
+    assert selected.returncode == 0, selected.stderr.decode(errors="replace").strip()[-1500:]
+    release = json.loads(selected.stdout)
+    assert release["state"] == "selected" and release["package"] == str(current)
+    assert release["managed_protocol"] == 1 and release["core_revision"] == core_revision
+    assert installed.read_bytes() == CURRENT_XPI.read_bytes()
+    with sender_ui(profile, manage_windows=True) as (driver, screen):
+        version = addon_version(installed)
+        installed_sha = verify_managed_bundle(driver, profile, installed, version)
+        review_upgraded_draft(driver, screen, uri, version)
+    previous = store / f"previous-for-{release['sha256']}" / "package"
+    assert (previous / PREVIOUS_XPI.name).read_bytes() == before_xpi
+    assert (previous / "integration/peer-mail/thunderbird-host.py").read_bytes() == before_host
+    assert manifest.read_bytes() == before_registration and manifest.with_suffix(".node").readlink() == before_node
+    assert MANAGED_POLICY.read_bytes() == before_policy and (owner / "address-book.json").read_bytes() == before_contacts
+    return {"running_profile_refused": True, "competing_start_refused_with_lock_intact": True,
+            "stable_policy_installed_selected_xpi": True,
+            "preserved_draft_and_previous_package": True, "release_sha256": release["sha256"],
+            "policy_installed_xpi_sha256": installed_sha, "selected_version": version}
+
+
+def compose_review(work, upgrade=False, managed_upgrade=False):
+    home, profile, owner = prepare_review_profile(work)
     attachment = work / "attachment.bin"
     attachment.write_bytes(ATTACHMENT)
     if upgrade:
@@ -673,14 +757,23 @@ if __name__ == "__main__":
     mode.add_argument("--compose-review", action="store_true")
     options.add_argument("--upgrade", action="store_true")
     options.add_argument("--managed-upgrade", action="store_true")
+    options.add_argument("--managed-selector-python", type=Path)
+    options.add_argument("--managed-core-revision")
     args = options.parse_args()
     if args.upgrade and not args.compose_review:
         options.error("--upgrade requires --compose-review")
     if args.managed_upgrade and not args.upgrade:
         options.error("--managed-upgrade requires --upgrade")
+    if args.managed_selector_python or args.managed_core_revision:
+        if not (args.managed_selector_python and args.managed_core_revision and args.upgrade) or args.managed_upgrade:
+            options.error("managed selection requires the isolated updater, Core revision and original package")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         work = Path(tmp)
-        receipt = (compose_review(work, args.upgrade, args.managed_upgrade)
-                   if args.compose_review else trial(work, args.compose))
+        if args.managed_selector_python:
+            receipt = managed_selection(work, args.managed_selector_python, args.managed_core_revision)
+        elif args.compose_review:
+            receipt = compose_review(work, args.upgrade, args.managed_upgrade)
+        else:
+            receipt = trial(work, args.compose)
     print(json.dumps(receipt, sort_keys=True))

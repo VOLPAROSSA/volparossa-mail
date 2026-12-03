@@ -7,6 +7,7 @@ on:
       - '.github/actions/mail-update-runtime/action.yml'
       - '.github/workflows/mail-update.yml'
       - 'scripts/mail_update.py'
+      - 'scripts/mail_managed_install.py'
       - 'scripts/peer_draft_install.py'
       - 'tests/update/**'
   push:
@@ -15,6 +16,7 @@ on:
       - '.github/actions/mail-update-runtime/action.yml'
       - '.github/workflows/mail-update.yml'
       - 'scripts/mail_update.py'
+      - 'scripts/mail_managed_install.py'
       - 'scripts/peer_draft_install.py'
       - 'tests/update/**'
 

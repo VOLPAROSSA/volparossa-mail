@@ -3,13 +3,16 @@
 """Thunderbird native messaging bridge to the owner's address-bound peer sender."""
 
 import base64
+from contextlib import contextmanager
 from email import policy
 from email.parser import BytesParser
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import struct
 import subprocess
 import sys
@@ -52,7 +55,51 @@ class TooLarge(ValueError):
     pass
 
 
-def receive(stream):
+def managed_record_path():
+    package = SENDER.parents[2]
+    if package.name != "package" or package.parent.name != "current":
+        return None
+    return package.parent / "release.json"
+
+
+def managed_addon_version():
+    record = managed_record_path()
+    if record is None:
+        return None
+    fd = os.open(record, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 4096):
+            raise ValueError("invalid managed Mail release record")
+        raw = stream.read(4097)
+    if len(raw) != info.st_size:
+        raise ValueError("managed Mail release record changed while reading")
+    release = json.loads(raw)
+    version = release.get("addon_version")
+    if (type(release.get("managed_protocol")) is not int or release["managed_protocol"] != 1
+            or not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version)):
+        raise ValueError("invalid managed Mail add-on version")
+    return version
+
+
+@contextmanager
+def hold_managed_registration():
+    if managed_record_path() is None:
+        yield None
+        return
+    fd = os.open(NODE.with_suffix(".lock"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            raise ValueError("invalid managed Mail registration lock")
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        yield managed_addon_version()
+    finally:
+        os.close(fd)
+
+
+def receive(stream, managed_version=None):
     header = stream.read(4)
     if len(header) != 4:
         raise ValueError("incomplete frame")
@@ -63,15 +110,19 @@ def receive(stream):
     if len(payload) != length:
         raise ValueError("incomplete request")
     request = json.loads(payload)
+    required = {"version", "operation", "message"}
     if (
         not isinstance(request, dict)
-        or set(request) != {"version", "operation", "message"}
+        or set(request) not in (required, required | {"addon_version"})
         or type(request["version"]) is not int
         or request["version"] != 1
         or request["operation"] not in (REVIEW, SEND)
         or not isinstance(request["message"], str)
+        or ("addon_version" in request and not isinstance(request["addon_version"], str))
     ):
         raise ValueError("unsupported request")
+    if managed_version is not None and request.get("addon_version") != managed_version:
+        raise ValueError("the managed Thunderbird add-on and host versions differ")
     mime = base64.b64decode(request["message"], validate=True)
     if not 0 < len(mime) <= MAX_STORED:
         raise ValueError("draft size")
@@ -159,7 +210,8 @@ def process(operation, mime):
 def main():
     os.umask(0o077)
     try:
-        reply = process(*receive(sys.stdin.buffer))
+        with hold_managed_registration() as managed_version:
+            reply = process(*receive(sys.stdin.buffer, managed_version))
     except IncompleteAttachment:
         reply = {"status": "attachment_unavailable"}
     except TooLarge:

@@ -86,6 +86,7 @@ async function preview(background, url, current, accountType = "none") {
   await runInNewContext(source("draft.mjs"), {
     browser: {
       runtime: {
+        getManifest: () => ({version: "0.1.6"}),
         sendMessage: async () => background.read(url),
         sendNativeMessage: async (host, request) => {
           reviewed.push({host, ...request});
@@ -117,7 +118,7 @@ test("the review keeps the selected draft and its source window when focus chang
   assert.equal(opened.elements.get("subject").textContent, draft.subject);
   assert.equal(opened.elements.get("send").disabled, false);
   assert.deepEqual(opened.reviewed, [{host: "org.volparossa.peer_mail", version: 1,
-    operation: "review_selected_draft", message: btoa("MIME of the selected draft")}]);
+    operation: "review_selected_draft", message: btoa("MIME of the selected draft"), addon_version: "0.1.6"}]);
 });
 
 test("wrong pages cannot claim a review; its own page can only claim it once", async () => {

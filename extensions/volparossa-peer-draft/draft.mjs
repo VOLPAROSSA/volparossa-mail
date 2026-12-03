@@ -5,6 +5,7 @@ const reviewPage = new URL(location.href);
 const compose = reviewPage.searchParams.get("compose");
 const maxStoredBytes = 4 * 1024 * 1024 + 65536;
 const host = "org.volparossa.peer_mail";
+const addonVersion = browser.runtime.getManifest().version;
 const refusals = new Map([
   ["ordinary_mail_required", "This draft has no matching paired sender and recipient. You can choose ordinary mail in Thunderbird."],
   ["attachment_unavailable", "Attach the original file in Thunderbird, save the draft, and select it again."],
@@ -41,7 +42,7 @@ async function showDraft() {
   status.textContent = "Checking the paired address for this saved draft…";
   const encoded = base64(new Uint8Array(await file.arrayBuffer()));
   const reply = await browser.runtime.sendNativeMessage(host,
-    {version: 1, operation: "review_selected_draft", message: encoded});
+    {version: 1, operation: "review_selected_draft", message: encoded, addon_version: addonVersion});
   if (reply?.status === "existing_selection") {
     status.textContent = "You already chose to send this saved draft privately. Check or resume the original delivery.";
     send.textContent = "Check private delivery";
@@ -69,7 +70,7 @@ async function sendDraft() {
   status.textContent = "Requesting custody from both providers…";
   try {
     const reply = await browser.runtime.sendNativeMessage(host,
-      {version: 1, operation: "send_selected_draft", message});
+      {version: 1, operation: "send_selected_draft", message, addon_version: addonVersion});
     if (reply.status === "in_custody" && reply.confirmed_providers === 2 && /^[0-9a-f]{64}$/.test(reply.message_id)) {
       status.textContent = "Both providers have the message for the recipient.";
       message = undefined;

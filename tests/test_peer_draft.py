@@ -245,3 +245,32 @@ class PeerDraft(unittest.TestCase):
             ).encode()
             with self.assertRaises(ValueError):
                 host.receive(io.BytesIO(struct.pack("=I", len(raw)) + raw))
+
+    def test_managed_host_refuses_a_mixed_addon_version_before_decoding_the_message(self):
+        source = b"From: Sender <sender@example.test>\r\nTo: owner@example.test\r\n\r\nDraft body.\r\n"
+        request = {"version": 1, "operation": host.REVIEW, "message": base64.b64encode(source).decode()}
+
+        def frame():
+            raw = json.dumps(request).encode()
+            return io.BytesIO(struct.pack("=I", len(raw)) + raw)
+
+        self.assertEqual(host.receive(frame()), (host.REVIEW, source))
+        with self.assertRaisesRegex(ValueError, "versions differ"):
+            host.receive(frame(), "0.1.6")
+        request["addon_version"] = "0.1.5"
+        with self.assertRaisesRegex(ValueError, "versions differ"):
+            host.receive(frame(), "0.1.6")
+        request["addon_version"] = "0.1.6"
+        self.assertEqual(host.receive(frame(), "0.1.6"), (host.REVIEW, source))
+
+    def test_selected_managed_host_requires_its_release_record(self):
+        with tempfile.TemporaryDirectory() as work:
+            package = Path(work) / "current/package"
+            package.mkdir(parents=True)
+            with patch.object(host, "SENDER", package / "integration/peer-mail/send_selected.py"):
+                with self.assertRaises(FileNotFoundError):
+                    host.managed_addon_version()
+                record = package.parent / "release.json"
+                record.write_text(json.dumps({"managed_protocol": 1, "addon_version": "0.1.6"}))
+                record.chmod(0o600)
+                self.assertEqual(host.managed_addon_version(), "0.1.6")
