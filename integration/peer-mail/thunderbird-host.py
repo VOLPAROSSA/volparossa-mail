@@ -21,6 +21,8 @@ NODE = Path.home() / ".mozilla/native-messaging-hosts/org.volparossa.peer_mail.n
 MAX_MIME = 4 * 1024 * 1024
 MAX_STORED = MAX_MIME + 65536
 MAX_FRAME = 4 * ((MAX_STORED + 2) // 3) + 512
+REVIEW = "review_selected_draft"
+SEND = "send_selected_draft"
 # Thunderbird records these headers in its local draft store. They can contain
 # owner-side folder names, labels and identity keys, outside the correspondence.
 LOCAL_HEADERS = {
@@ -66,7 +68,7 @@ def receive(stream):
         or set(request) != {"version", "operation", "message"}
         or type(request["version"]) is not int
         or request["version"] != 1
-        or request["operation"] != "send_selected_draft"
+        or request["operation"] not in (REVIEW, SEND)
         or not isinstance(request["message"], str)
     ):
         raise ValueError("unsupported request")
@@ -76,7 +78,7 @@ def receive(stream):
     message = correspondence(mime)
     if len(message) > MAX_MIME:
         raise TooLarge()
-    return message
+    return request["operation"], message
 
 
 def correspondence(draft):
@@ -113,18 +115,22 @@ def correspondence(draft):
     return headers + draft[boundary.start() :]
 
 
-def deliver(mime):
+def process(operation, mime):
     # Each saved original has a stable operation ID across popup and process restarts.
-    operation = hashlib.sha256(b"VOLPAROSSA Thunderbird saved draft v1\0" + mime).hexdigest()
-    # Older registrations rely on the desktop PATH until registered again.
-    runtime = ["--node", NODE.resolve(strict=True)] if NODE.is_symlink() else []
+    selection = hashlib.sha256(b"VOLPAROSSA Thunderbird saved draft v1\0" + mime).hexdigest()
+    if operation == REVIEW:
+        args, timeout = ["--review"], 15
+    else:
+        # Older registrations rely on the desktop PATH until registered again.
+        runtime = ["--node", NODE.resolve(strict=True)] if NODE.is_symlink() else []
+        args, timeout = ["--stdin", *runtime], 1300
     with tempfile.TemporaryFile() as output:
         result = subprocess.run(
-            [sys.executable, "-I", "-B", SENDER, "--owner", OWNER, "--id", operation, "--stdin", *runtime],
+            [sys.executable, "-I", "-B", SENDER, "--owner", OWNER, "--id", selection, *args],
             input=mime,
             stdout=output,
             stderr=subprocess.DEVNULL,
-            timeout=1300,
+            timeout=timeout,
         )
         if not 0 < output.tell() <= 8192:
             return {"status": "unconfirmed"}
@@ -132,6 +138,10 @@ def deliver(mime):
         reply = json.load(output)
     if result.returncode == 3 and reply.get("status") == "ordinary_mail_required":
         return {"status": "ordinary_mail_required"}
+    if operation == REVIEW:
+        return reply if result.returncode == 0 and reply in (
+            {"status": "ready_for_private_delivery"}, {"status": "existing_selection"},
+        ) else {"status": "unconfirmed"}
     if (result.returncode == 4 and reply.get("status") == "message_too_large"
             and reply.get("limit_bytes") == MAX_MIME
             and reply.get("reason") in ("input_exceeds_limit", "encrypted_packet_exceeds_limit")):
@@ -149,7 +159,7 @@ def deliver(mime):
 def main():
     os.umask(0o077)
     try:
-        reply = deliver(receive(sys.stdin.buffer))
+        reply = process(*receive(sys.stdin.buffer))
     except IncompleteAttachment:
         reply = {"status": "attachment_unavailable"}
     except TooLarge:

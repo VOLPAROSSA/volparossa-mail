@@ -30,11 +30,14 @@ this add-on’s exact extension ID.
 
 1. Save the draft in **Local Folders → Drafts**. Thunderbird’s account settings
    let you choose this destination under **Copies & Folders**.
-2. Select one saved draft, click **Send draft to paired contact** on the toolbar,
-   review the displayed sender, recipient and subject, then click **Send privately**.
+2. Select one saved draft and click **Send draft to paired contact** on the
+   toolbar. The local host checks the saved sender and recipient against
+   the owner's pairings before enabling **Send privately**. Review the
+   displayed addresses and subject, then choose that action to send.
 3. When both providers confirm custody, the recipient can pick up the message
    once or keep checking the paired invitation automatically. [Configure reception](../../integration/peer-mail/README.md#pick-up-mail-for-one-paired-contact)
-   An unconfirmed result can be retried with the same saved correspondence.
+   To check an earlier choice or resume an unconfirmed send, reopen the same
+   saved draft and choose **Check private delivery**.
    For an address that needs ordinary mail, return to Thunderbird and choose
    that delivery yourself.
 

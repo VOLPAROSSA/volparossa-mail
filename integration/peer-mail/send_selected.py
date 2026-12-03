@@ -169,6 +169,24 @@ def choose(owner, raw):
     return str(profile), entry['peer_bundle_sha256'], entry['core_owner_key'], invitation, json.dumps(cfg)
 
 
+def review(owner, operation, raw):
+    owner = owner.absolute()
+    require(HEX.fullmatch(operation))
+    if not os.path.lexists(owner):
+        raise Ordinary('no_trusted_recipient')
+    private(owner, directory=True)
+    retained = owner/'selected-mail.sqlite'
+    if os.path.lexists(retained):
+        private(retained)
+        with contextlib.closing(sqlite3.connect(retained.as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
+            row = db.execute('SELECT digest FROM selections WHERE id=?', (operation,)).fetchone()
+        if row is not None:
+            require(row[0] == hashlib.sha256(raw).hexdigest())
+            return {'status': 'existing_selection'}
+    choose(owner, raw)
+    return {'status': 'ready_for_private_delivery'}
+
+
 def db_open(owner):
     path = owner/'selected-mail.sqlite'
     with os.fdopen(os.open(path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK,0o600),'rb') as fd:
@@ -293,8 +311,12 @@ def main():
     source.add_argument('--input',type=Path)
     source.add_argument('--stdin',action='store_true',help='read the complete RFC 5322 message as binary stdin')
     source.add_argument('--resume',action='store_true')
+    source.add_argument('--review',action='store_true',help='check the explicitly selected draft without writing or sending')
     args=parser.parse_args()
     try:
+        if args.review:
+            print(json.dumps(review(args.owner, args.id, selected_bytes(sys.stdin.buffer))))
+            return 0
         require(args.node is not None)
         result = send(args)
         print(json.dumps(result))

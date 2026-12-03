@@ -2,7 +2,13 @@
 const status = document.getElementById("status");
 const send = document.getElementById("send");
 const maxStoredBytes = 4 * 1024 * 1024 + 65536;
-let original;
+const host = "org.volparossa.peer_mail";
+const refusals = new Map([
+  ["ordinary_mail_required", "This draft has no matching paired sender and recipient. You can choose ordinary mail in Thunderbird."],
+  ["attachment_unavailable", "Attach the original file in Thunderbird, save the draft, and select it again."],
+  ["message_too_large", "The encrypted message exceeds 4 MiB. Reduce the message or its attachments and save the draft again."],
+]);
+let message;
 
 async function showDraft() {
   const tab = new URL(location.href).searchParams.get("tab");
@@ -23,12 +29,24 @@ async function showDraft() {
     status.textContent = "The draft exceeds the private delivery size limit.";
     return;
   }
-  original = file;
   document.getElementById("from").textContent = draft.author;
   document.getElementById("to").textContent = recipients[0];
   document.getElementById("subject").textContent = draft.subject || "(No subject)";
   document.getElementById("details").hidden = false;
-  status.textContent = "The paired recipient will receive this saved version, including its attachments.";
+  status.textContent = "Checking the paired address for this saved draft…";
+  const encoded = base64(new Uint8Array(await file.arrayBuffer()));
+  const reply = await browser.runtime.sendNativeMessage(host,
+    {version: 1, operation: "review_selected_draft", message: encoded});
+  if (reply?.status === "existing_selection") {
+    status.textContent = "You already chose to send this saved draft privately. Check or resume the original delivery.";
+    send.textContent = "Check private delivery";
+  } else if (reply?.status === "ready_for_private_delivery") {
+    status.textContent = "The recipient is paired. Send this saved version, including its attachments, into private custody.";
+  } else {
+    status.textContent = refusals.get(reply?.status) ?? "Could not check the paired address. Check the local mail service and reopen this draft.";
+    return;
+  }
+  message = encoded;
   send.disabled = false;
 }
 
@@ -41,27 +59,20 @@ function base64(bytes) {
 }
 
 send.addEventListener("click", async () => {
-  if (!original || send.disabled) return;
+  if (!message || send.disabled) return;
   send.disabled = true;
   status.textContent = "Requesting custody from both providers…";
   try {
-    const message = base64(new Uint8Array(await original.arrayBuffer()));
-    const reply = await browser.runtime.sendNativeMessage("org.volparossa.peer_mail",
+    const reply = await browser.runtime.sendNativeMessage(host,
       {version: 1, operation: "send_selected_draft", message});
     if (reply.status === "in_custody" && reply.confirmed_providers === 2 && /^[0-9a-f]{64}$/.test(reply.message_id)) {
       status.textContent = "Both providers have the message for the recipient.";
+      message = undefined;
       return;
     }
-    if (reply.status === "ordinary_mail_required") {
-      status.textContent = "This draft cannot use a paired address. You can choose ordinary mail in Thunderbird.";
-      return;
-    }
-    if (reply.status === "attachment_unavailable") {
-      status.textContent = "Attach the original file in Thunderbird, save the draft, and select it again.";
-      return;
-    }
-    if (reply.status === "message_too_large") {
-      status.textContent = "The encrypted message exceeds 4 MiB. Reduce the message or its attachments and save the draft again.";
+    if (refusals.has(reply.status)) {
+      status.textContent = refusals.get(reply.status);
+      message = undefined;
       return;
     }
     status.textContent = "Custody is unconfirmed. Retry this same saved draft to check the original delivery.";
@@ -72,4 +83,6 @@ send.addEventListener("click", async () => {
 });
 
 status.textContent = "Select one saved draft in the Drafts folder under Local Folders.";
-showDraft().catch(() => { send.disabled = true; });
+showDraft().catch(() => {
+  status.textContent = "Could not check the selected draft. Check the local mail service and reopen this draft.";
+});
