@@ -159,6 +159,7 @@ def allow_compose_review(driver, screen, observe_permission=None):
 
 def save_in_composer(driver, screen, attachment):
     uri = driver.chrome(COMPOSE, str(attachment))
+    expected_drafts = driver.chrome(FOLDER + "return folder.getTotalMessages(false)") + 1
     allow_compose_review(driver, screen)
     coords = wait_for(lambda: driver.chrome(COMPOSE_WINDOW + """
         const field=w?.document.getElementById("msgSubject");
@@ -174,7 +175,7 @@ def save_in_composer(driver, screen, attachment):
     screen.key("Control_L", True)
     screen.press("s")
     screen.key("Control_L", False)
-    wait_for(lambda: driver.chrome(FOLDER + 'return folder.getTotalMessages(false)===1'), 20)
+    wait_for(lambda: driver.chrome(FOLDER + 'return folder.getTotalMessages(false)===arguments[0]', expected_drafts), 20)
     click_compose_review(driver, screen)
     wait_compose_review(driver)
     wait_for(lambda: compose_review_page(driver, 'return document.getElementById("subject").textContent') == "Private peer acceptance")
@@ -188,9 +189,10 @@ def save_in_composer(driver, screen, attachment):
     wait_for(lambda: driver.chrome(COMPOSE_WINDOW + 'return !w'))
     encoded = driver.chrome(FOLDER + """
       const {MsgHdrProcessor} = ChromeUtils.importESModule("resource:///modules/ExtensionMessages.sys.mjs");
-      const [header] = [...folder.messages];
-      return new MsgHdrProcessor(header).getOriginalMessage().then(bytes=>btoa(bytes));
-    """)
+      const matches = [...folder.messages].filter(header => header.mime2DecodedSubject === arguments[0]);
+      if (matches.length !== 1) throw Error("saved native draft subject is missing or ambiguous");
+      return new MsgHdrProcessor(matches[0]).getOriginalMessage().then(bytes=>btoa(bytes));
+    """, "Private peer acceptance")
     stored = base64.b64decode(encoded, validate=True)
     head, separator, body = stored.partition(b"\r\n\r\n")
     assert separator and body

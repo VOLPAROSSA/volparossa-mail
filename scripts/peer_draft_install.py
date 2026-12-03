@@ -22,8 +22,8 @@ EXTENSION = ROOT / "extensions/volparossa-peer-draft"
 HOST = ROOT / "integration/peer-mail/thunderbird-host.py"
 ADDON_ID = "volparossa-peer-draft@volparossa.local"
 NAME = "org.volparossa.peer_mail"
-MAX_MANIFEST_BYTES = 16 * 1024
-MAX_BACKUP_BYTES = 4 * MAX_MANIFEST_BYTES + 8192
+MAX_MANIFEST_BYTES = 32 * 1024
+MAX_BACKUP_BYTES = 192 * 1024
 BUNDLE_FILES: Final = (
     "LICENSE",
     "THIRD_PARTY_LICENSES.md",
@@ -108,6 +108,13 @@ def manifest(host: Path) -> dict[str, str | list[str]]:
         "type": "stdio",
         "allowed_extensions": [ADDON_ID],
     }
+
+
+def manifest_bytes(host: Path) -> bytes:
+    data = (json.dumps(manifest(host), indent=2) + "\n").encode()
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise ValueError("the new native host manifest exceeds its size bound")
+    return data
 
 
 def owner_directory(path: Path) -> None:
@@ -235,7 +242,7 @@ def upgrade_host(from_package: Path, backup: Path) -> Path:
     new_host = executable(HOST)
     if old_host == new_host:
         raise ValueError("the original and new paired Mail packages must be in separate directories")
-    after = (json.dumps(manifest(new_host), indent=2) + "\n").encode()
+    after = manifest_bytes(new_host)
     with registration_lock() as directory:
         target = directory / (NAME + ".json")
         backup = backup_location(backup, target)
@@ -250,7 +257,10 @@ def upgrade_host(from_package: Path, backup: Path) -> Path:
             if parse_record(before) != manifest(old_host):
                 raise ValueError("the existing native host is not from the selected old package")
             record = dict(version=1, registration=str(target), before=before.hex(), after=after.hex(), node=str(node))
-            write_record(backup, (json.dumps(record, sort_keys=True) + "\n").encode(), replace=False)
+            serialized = (json.dumps(record, sort_keys=True) + "\n").encode()
+            if len(serialized) > MAX_BACKUP_BYTES:
+                raise ValueError("the rollback record exceeds its size bound")
+            write_record(backup, serialized, replace=False)
         if live not in (before, after):
             raise ValueError("the native host registration changed after the recorded upgrade")
         if live != after:
@@ -283,7 +293,7 @@ def restore_host(backup: Path) -> Path:
 def register(node: Path) -> Path:
     resolved = executable(Path(node).resolve(strict=True))
     executable(HOST)
-    data = (json.dumps(manifest(HOST), indent=2) + "\n").encode()
+    data = manifest_bytes(HOST)
     with registration_lock() as directory:
         target = directory / (NAME + ".json")
         exists = os.path.lexists(target)

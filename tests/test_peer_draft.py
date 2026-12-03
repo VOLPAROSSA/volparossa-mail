@@ -148,6 +148,11 @@ class PeerDraft(unittest.TestCase):
                 return result
 
             with patch.object(installer, "HOST", new_host):
+                with patch.object(installer, "MAX_BACKUP_BYTES", 64):
+                    with self.assertRaisesRegex(ValueError, "rollback record exceeds"):
+                        installer.upgrade_host(root / "old-package", backup)
+                self.assertEqual(manifest.read_bytes(), original)
+                self.assertFalse(backup.exists())
                 with patch.object(installer.os, "replace", interrupted_switch):
                     with self.assertRaisesRegex(OSError, "interrupted registration"):
                         installer.upgrade_host(root / "old-package", backup)
