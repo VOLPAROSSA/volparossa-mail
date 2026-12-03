@@ -78,4 +78,6 @@ that accepts ordinary messages becomes an additional trusted receiver.
 The [isolated Postfix and Stalwart trial](evidence/README.md#postfix-gateway-and-queue-recovery)
 verified STARTTLS for its test MX name, recipient restrictions and
 exactly-once delivery of a queued message after mailbox restart. Verify
-the public listener, DNS and delivery for each deployment.
+the public listener, DNS and delivery for each deployment. The follow-up
+trial also opened the recovered message in Thunderbird's ordinary Inbox
+over IMAPS using the documented owner mailbox setup.
