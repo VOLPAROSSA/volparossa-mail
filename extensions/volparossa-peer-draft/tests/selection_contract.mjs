@@ -37,16 +37,17 @@ function background(initial, {allowCompose = true} = {}) {
       return selection;
     }},
     tabs: {
-      create: async ({url}) => {
+      create: async ({url, windowId}) => {
+        if (new URL(url).searchParams.has("compose")) assert.equal(windowId, 15);
         calls.push("open");
         selection = {messages: [{...draft, id: 99}]};
         return url;
       },
       onRemoved: {addListener: listener => { close = listener; }},
     },
-    windows: {create: async ({url, type}) => {
+    windows: {create: async ({type}) => {
       assert.equal(type, "normal");
-      return url;
+      return {id: 15};
     }},
     runtime: {getURL: () => page, onMessage: {addListener: listener => { receive = listener; }}},
   };
