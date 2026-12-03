@@ -254,11 +254,13 @@ enrolled paths and release values for the same owner account.
 For the Core system package, the owner must already have operator access
 through `volparossa-users`. If this membership was just granted, start a
 fresh login session so the user service sees it. An owner-private socket
-also works for an owner's own Core instance.
+also works for an owner's own Core instance. The system agent needs a
+Core binary and daemon that support `content fetch-name --ephemeral-cache`.
 
-Enable the timer for this user session. Each tick uses a fresh Core cache
-inside the unit's temporary runtime directory. The trusted metadata and
-the latest tick result in `last-attempt.json` remain under `state`.
+Enable the timer for this user session. On a system installation, the Core
+agent owns and removes the cache for each tick. An owner-run Core instance
+uses the unit's temporary runtime directory. The trusted metadata and the
+latest tick result in `last-attempt.json` remain under `state`.
 
 ```sh
 systemctl --user daemon-reload

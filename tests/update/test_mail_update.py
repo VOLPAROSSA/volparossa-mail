@@ -47,16 +47,17 @@ class MailUpdate(unittest.TestCase):
                 archive.writestr(extra, b"unexpected")
         return memory.getvalue()
 
-    def stage_peer(self, payload, *, sha=None):
+    def stage_peer(self, payload, *, sha=None, ephemeral=False, origin_requests=0):
         peer = PeerFeed(self.root / "volparossa", self.root / "agent.sock",
-                        self.root / "peer-cache", "c" * 64, 4)
+                        None if ephemeral else self.root / "peer-cache", "c" * 64, 4)
+        expected_cache = ["--ephemeral-cache"] if ephemeral else ["--cache", peer.cache]
 
         def core_receipt(command, **options):
             output = command[-1]
             self.assertEqual(command, [
                 peer.core, "--control-socket", peer.control, "content", "fetch-name",
                 "--publisher-key", peer.publisher, "--name", PEER_FEED_NAME,
-                "--min-revision", "4", "--cache", peer.cache,
+                "--min-revision", "4", *expected_cache,
                 "--expected-content-type", PEER_FEED_TYPE, "--max-object-bytes", str(MAX_FEED_BYTES),
                 "--quota-bytes", str(MAX_FEED_BYTES), "--local-output", output,
             ])
@@ -67,6 +68,9 @@ class MailUpdate(unittest.TestCase):
                           local_delivery=True, local_output=str(output), origin_authenticated=False,
                           origin_body_bytes=0, revision=4, bytes=len(payload),
                           sha256=sha or hashlib.sha256(payload).hexdigest())
+            if ephemeral:
+                report.update(cache_only=False, origin_range_requests=origin_requests, peer_bytes=len(payload),
+                              provider_peer_ids=["fixture-custody-peer"])
             return subprocess.CompletedProcess(command, 0, stdout=json.dumps(report).encode())
 
         with patch("mail_update.subprocess.run", side_effect=core_receipt) as invoked:
@@ -78,6 +82,17 @@ class MailUpdate(unittest.TestCase):
         package = b"package signed by the Mail release authority"
         self.authority.publish(1, 1, package)
         staged = self.stage_peer(self.zip_feed())
+        self.assertEqual((self.state / (staged["sha256"] + ".tar.gz")).read_bytes(), package)
+        self.assertEqual(list(self.state.glob("**/feed.zip")), [])
+
+    def test_ephemeral_core_download_requires_an_entirely_peer_received_signed_archive(self):
+        package = b"package signed for retrieval through the system Core agent"
+        self.authority.publish(1, 1, package)
+        archive = self.zip_feed()
+        with self.assertRaisesRegex(ReleaseError, "entirely from peers"):
+            self.stage_peer(archive, ephemeral=True, origin_requests=1)
+        self.assertFalse((self.state / "staged.json").exists())
+        staged = self.stage_peer(archive, ephemeral=True)
         self.assertEqual((self.state / (staged["sha256"] + ".tar.gz")).read_bytes(), package)
         self.assertEqual(list(self.state.glob("**/feed.zip")), [])
 

@@ -91,16 +91,16 @@ def packaged_control_socket(path: Path, info: os.stat_result) -> bool:
             and stat.S_IMODE(parent.st_mode) == 0o750)
 
 
-def selected_control_socket(path: Path) -> None:
+def uses_packaged_control_socket(path: Path) -> bool:
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return
+        return False
     if stat.S_ISSOCK(info.st_mode):
         if info.st_uid == os.getuid() and not info.st_mode & 0o077:
-            return
+            return False
         if packaged_control_socket(path, info):
-            return
+            return True
     raise ValueError("unsafe selected Core control socket")
 
 
@@ -139,9 +139,9 @@ def tick(config: TickConfig, runtime: Path) -> dict[str, str]:
             if os.path.lexists(config.managed_root / "paused"):
                 result = {"state": "deferred", "reason": "paused"}
             else:
-                selected_control_socket(config.control_socket)
+                packaged = uses_packaged_control_socket(config.control_socket)
                 with tempfile.TemporaryDirectory(prefix="feed-", dir=runtime) as temporary:
-                    cache = Path(temporary) / "cache"
+                    cache = None if packaged else Path(temporary) / "cache"
                     feed = PeerFeed(config.core_cli, config.control_socket, cache, config.publisher_key,
                                     config.min_feed_revision)
                     release = stage_update(config.trusted_root, feed, config.state, config.core_revision,

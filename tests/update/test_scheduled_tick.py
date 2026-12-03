@@ -148,10 +148,10 @@ class ScheduledTick(unittest.TestCase):
         with socket.socket(socket.AF_UNIX) as control:
             control.bind(str(path))
             path.chmod(0o600)
-            scheduled.selected_control_socket(path)
+            self.assertFalse(scheduled.uses_packaged_control_socket(path))
             path.chmod(0o666)
             with self.assertRaises(ValueError):
-                scheduled.selected_control_socket(path)
+                scheduled.uses_packaged_control_socket(path)
 
     def test_only_the_packaged_agent_with_operator_access_and_protected_parents_is_accepted(self):
         agent, operators = 321, 322
@@ -196,10 +196,19 @@ class ScheduledTick(unittest.TestCase):
                 patch.object(os, "getgroups", return_value=groups),
             ):
                 if accepted:
-                    scheduled.selected_control_socket(path)
+                    self.assertTrue(scheduled.uses_packaged_control_socket(path))
                 else:
                     with self.assertRaises(ValueError):
-                        scheduled.selected_control_socket(path)
+                        scheduled.uses_packaged_control_socket(path)
+
+    def test_scheduled_system_socket_uses_no_owner_cache_path(self):
+        config = scheduled.read_config(self.config)
+        with patch.object(scheduled, "uses_packaged_control_socket", return_value=True), \
+                patch.object(scheduled, "stage_update", return_value={"sha256": "c" * 64}) as stage:
+            self.assertEqual(scheduled.tick(config, self.runtime), {"state": "selected", "sha256": "c" * 64})
+        peer = stage.call_args.args[1]
+        self.assertIsNone(peer.cache)
+        self.assertFalse(peer.reuse_cache)
 
     def test_concurrent_tick_does_not_fetch_or_overwrite_the_running_attempt(self):
         self.state.mkdir(mode=0o700)

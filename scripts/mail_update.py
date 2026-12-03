@@ -132,21 +132,24 @@ def bound_feed_directory(stream: BinaryIO, length: int) -> int:
 class PeerFeed:
     core: Path
     control: Path
-    cache: Path
+    cache: Path | None
     publisher: str
     min_revision: int
     reuse_cache: bool = False
 
     def __post_init__(self):
-        if (not all(path.is_absolute() for path in (self.core, self.control, self.cache))
+        if (not self.core.is_absolute() or not self.control.is_absolute()
+                or (self.cache is not None and not self.cache.is_absolute())
+                or (self.cache is None and self.reuse_cache)
                 or not SHA256.fullmatch(self.publisher) or not 1 <= self.min_revision <= 2**64 - 1):
             raise ReleaseError("invalid local Core paths, feed publisher or revision")
 
     def fetch(self, output: Path) -> dict:
+        cache_args = ["--ephemeral-cache"] if self.cache is None else ["--cache", self.cache]
         command = [
             self.core, "--control-socket", self.control, "content", "fetch-name",
             "--publisher-key", self.publisher, "--name", PEER_FEED_NAME,
-            "--min-revision", str(self.min_revision), "--cache", self.cache,
+            "--min-revision", str(self.min_revision), *cache_args,
             "--expected-content-type", PEER_FEED_TYPE, "--max-object-bytes", str(MAX_FEED_BYTES),
             "--quota-bytes", str(MAX_FEED_BYTES), "--local-output", output,
         ]
@@ -163,6 +166,9 @@ class PeerFeed:
                 or report.get("origin_authenticated") is not False or report.get("origin_body_bytes") != 0
                 or type(report.get("revision")) is not int or report["revision"] < self.min_revision):
             raise ReleaseError("Core returned a different Mail update feed")
+        if self.cache is None and (report.get("cache_only") is not False or report.get("origin_range_requests") != 0
+                or report.get("peer_bytes") != report.get("bytes") or not report.get("provider_peer_ids")):
+            raise ReleaseError("Core did not receive the ephemeral Mail feed entirely from peers")
         return report
 
 
@@ -290,7 +296,7 @@ def stage_update(
         if (local_state.is_relative_to(local_feed) or local_feed.is_relative_to(local_state)
                 or root.resolve().is_relative_to(local_feed)):
             raise ReleaseError("the feed must be separate from local trust and state")
-    else:
+    elif feed.cache is not None:
         cache = feed.cache.resolve()
         if local_state.is_relative_to(cache) or cache.is_relative_to(local_state) or root.resolve().is_relative_to(cache):
             raise ReleaseError("the Core cache must be separate from local trust and state")
