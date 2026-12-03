@@ -1,0 +1,167 @@
+# SPDX-License-Identifier: GPL-3.0-only
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+from securesystemslib.signer import CryptoSigner
+from tuf.api import exceptions
+from tuf.api.metadata import MetaFile, Metadata, Root, Snapshot, TargetFile, Targets, Timestamp
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from mail_update import ReleaseError, TARGET, stage_update
+
+CORE = "a" * 40
+SOURCE = "b" * 40
+
+
+class MailUpdate(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.feed = self.root / "feed"
+        self.metadata = self.feed / "metadata"
+        self.targets = self.feed / "targets"
+        self.metadata.mkdir(parents=True)
+        self.targets.mkdir()
+        self.state = self.root / "state"
+        self.bootstrap = self.root / "root.json"
+        self.signers = {role: CryptoSigner.generate_ed25519() for role in ("root", "targets", "snapshot", "timestamp")}
+        self.expiry = datetime.now(timezone.utc) + timedelta(days=1)
+        root = Root(version=1, expires=self.expiry)
+        for role, signer in self.signers.items():
+            root.add_key(signer.public_key, role)
+        self.bootstrap.write_bytes(self.signed(root, "root"))
+
+    def signed(self, payload, role, signer=None):
+        signed = Metadata(payload)
+        signed.sign(signer if signer is not None else self.signers[role])
+        return signed.to_bytes()
+
+    def publish(self, version, sequence, package, *, core=CORE, expired=False, target_signer=None):
+        target = TargetFile.from_data(TARGET, package, ["sha256"])
+        target.unrecognized_fields["custom"] = dict(sequence=sequence, source_revision=SOURCE, core_revision=core)
+        path = self.targets / f"{target.hashes['sha256']}.{TARGET}"
+        path.write_bytes(package)
+        targets = self.signed(Targets(version, expires=self.expiry, targets={TARGET: target}), "targets", target_signer)
+        (self.metadata / f"{version}.targets.json").write_bytes(targets)
+        snapshot = self.signed(
+            Snapshot(version, expires=self.expiry, meta={"targets.json": MetaFile.from_data(version, targets, ["sha256"])}),
+            "snapshot",
+        )
+        (self.metadata / f"{version}.snapshot.json").write_bytes(snapshot)
+        expiry = self.expiry - timedelta(days=2) if expired else self.expiry
+        timestamp = self.signed(
+            Timestamp(version, expires=expiry, snapshot_meta=MetaFile.from_data(version, snapshot, ["sha256"])),
+            "timestamp",
+        )
+        (self.metadata / "timestamp.json").write_bytes(timestamp)
+        return path
+
+    def stage(self):
+        return stage_update(self.bootstrap, self.feed, self.state, CORE, 1)
+
+    def test_receipt_only_follows_exact_verified_bytes(self):
+        old = b"previous paired Mail test artifact"
+        next_release = b"next paired Mail test artifact"
+        self.publish(1, 1, old)
+        first = self.stage()
+        self.assertEqual(self.stage(), first)
+        self.assertEqual((self.state / (first["sha256"] + ".tar.gz")).read_bytes(), old)
+        target = self.publish(2, 2, next_release)
+        target.write_bytes(b"x" * len(next_release))
+        with self.assertRaises(exceptions.LengthOrHashMismatchError):
+            self.stage()
+        self.assertEqual(json.loads((self.state / "staged.json").read_bytes()), first)
+        self.assertFalse((self.state / (hashlib.sha256(next_release).hexdigest() + ".tar.gz")).exists())
+        target.write_bytes(next_release)
+        second = self.stage()
+        self.assertEqual(second["sequence"], 2)
+        self.assertEqual((self.state / (second["sha256"] + ".tar.gz")).read_bytes(), next_release)
+        self.assertEqual((self.state / (first["sha256"] + ".tar.gz")).read_bytes(), old)
+
+    def test_fresh_metadata_cannot_roll_back_or_reuse_release_sequence(self):
+        self.publish(1, 3, b"current")
+        current = self.stage()
+        for version, sequence in ((2, 2), (3, 3)):
+            with self.subTest(sequence=sequence):
+                self.publish(version, sequence, b"different")
+                with self.assertRaisesRegex(ReleaseError, "older or reused"):
+                    self.stage()
+                self.assertEqual(json.loads((self.state / "staged.json").read_bytes()), current)
+
+    def test_targets_signature_must_match_enrolled_authority(self):
+        self.publish(1, 1, b"wrong signer", target_signer=CryptoSigner.generate_ed25519())
+        with self.assertRaises(exceptions.UnsignedMetadataError):
+            self.stage()
+        self.assertFalse((self.state / "staged.json").exists())
+
+    def test_expired_timestamp_cannot_stage(self):
+        self.publish(1, 1, b"outdated", expired=True)
+        with self.assertRaises(exceptions.ExpiredMetadataError):
+            self.stage()
+        self.assertFalse((self.state / "staged.json").exists())
+
+    def test_update_must_match_locally_enrolled_core_revision(self):
+        self.publish(1, 1, b"wrong Core", core="c" * 40)
+        with self.assertRaisesRegex(ReleaseError, "incompatible"):
+            self.stage()
+        self.assertFalse((self.state / "staged.json").exists())
+
+    def test_existing_installation_can_reject_an_older_first_offer(self):
+        self.publish(1, 1, b"old but signed")
+        with self.assertRaisesRegex(ReleaseError, "older than the local minimum"):
+            stage_update(self.bootstrap, self.feed, self.state, CORE, 2)
+        self.assertFalse((self.state / "staged.json").exists())
+
+    def test_feed_cannot_point_to_local_files(self):
+        target = self.publish(1, 1, b"same bytes elsewhere")
+        outside = self.root / "outside.tar.gz"
+        target.rename(outside)
+        target.symlink_to(outside)
+        with self.assertRaises(exceptions.DownloadError):
+            self.stage()
+        self.assertFalse((self.state / "staged.json").exists())
+
+    def test_new_bootstrap_cannot_replace_the_enrolled_root(self):
+        self.publish(1, 1, b"authorized")
+        self.stage()
+        self.bootstrap.write_bytes(b"{}")
+        with self.assertRaisesRegex(ReleaseError, "root changed"):
+            self.stage()
+
+    def test_cached_rotation_rejects_replayed_target_authority_on_next_run(self):
+        self.publish(1, 1, b"old signer")
+        self.stage()
+        root = Metadata.from_bytes(self.bootstrap.read_bytes()).signed
+        root.version = 2
+        old_signer = self.signers["targets"]
+        root.revoke_key(old_signer.public_key.keyid, "targets")
+        self.signers["targets"] = CryptoSigner.generate_ed25519()
+        root.add_key(self.signers["targets"].public_key, "targets")
+        rotation = self.metadata / "2.root.json"
+        rotation.write_bytes(self.signed(root, "root"))
+        self.publish(2, 2, b"new signer")
+        confirmed = self.stage()
+
+        rotation.unlink()
+        self.publish(3, 3, b"old signer again", target_signer=old_signer)
+        with self.assertRaises(exceptions.UnsignedMetadataError):
+            self.stage()
+        self.assertEqual(json.loads((self.state / "staged.json").read_bytes()), confirmed)
+
+    def test_invalid_initial_root_can_be_corrected_in_the_same_state(self):
+        self.publish(1, 1, b"authorized")
+        valid = self.bootstrap.read_bytes()
+        self.bootstrap.write_bytes(b"{}")
+        with self.assertRaises(exceptions.RepositoryError):
+            self.stage()
+        self.bootstrap.write_bytes(valid)
+        self.assertEqual(self.stage()["sequence"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
