@@ -5,9 +5,11 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -23,6 +25,7 @@ from mail_update import (
     MAX_FEED_BYTES, MAX_FEED_FILES, PEER_FEED_NAME, PEER_FEED_TYPE,
     PeerFeed, ReleaseError, TARGET, stage_update,
 )
+from peer_draft_install import BUNDLE_FILES, HOST_MEMBER, XPI_NAME, bundle
 
 CORE = "a" * 40
 SOURCE = "b" * 40
@@ -180,6 +183,76 @@ class MailUpdate(unittest.TestCase):
         self.assertEqual(second["sequence"], 2)
         self.assertEqual((self.state / (second["sha256"] + ".tar.gz")).read_bytes(), next_release)
         self.assertEqual((self.state / (first["sha256"] + ".tar.gz")).read_bytes(), old)
+
+    def test_prepare_publishes_the_verified_bundle_and_rechecks_it_on_retry(self):
+        source = self.root / "candidate.tar.gz"
+        bundle(source)
+        self.publish(1, 1, source.read_bytes())
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", SCRIPTS / "mail_update.py",
+             "--trusted-root", self.bootstrap, "--feed", self.feed, "--state", self.state,
+             "--core-revision", CORE, "--min-sequence", "1", "--prepare-package"],
+            check=True, capture_output=True, timeout=15,
+        )
+        prepared = json.loads(result.stdout)
+        self.assertEqual(prepared.pop("state"), "prepared")
+        installed = Path(prepared.pop("package"))
+        self.assertEqual(installed, self.state / "packages" / prepared["sha256"])
+        self.assertEqual(json.loads((self.state / "staged.json").read_bytes()), prepared)
+        with tarfile.open(source) as archive:
+            for name in (*BUNDLE_FILES, XPI_NAME):
+                path = installed / name
+                self.assertEqual(path.read_bytes(), archive.extractfile(name).read())
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o500 if name == HOST_MEMBER else 0o400)
+                self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+        self.assertEqual(stage_update(self.bootstrap, self.feed, self.state, CORE, 1, prepare_package=True), prepared)
+        (installed / "extra").touch()
+        with self.assertRaisesRegex(ValueError, "unexpected files"):
+            stage_update(self.bootstrap, self.feed, self.state, CORE, 1, prepare_package=True)
+        self.assertEqual(json.loads((self.state / "staged.json").read_bytes()), prepared)
+
+    def test_signed_bundle_cannot_extract_an_unexpected_path_or_add_privileges(self):
+        source = self.root / "candidate.tar.gz"
+        bundle(source)
+        self.publish(1, 1, source.read_bytes())
+        verified = stage_update(self.bootstrap, self.feed, self.state, CORE, 1, prepare_package=True)
+        for version, violation, expected in (
+            (2, "path", "invalid paired Mail update package member"),
+            (3, "permissions", "changes its identity or permission contract"),
+        ):
+            with self.subTest(violation=violation):
+                artifact = io.BytesIO()
+                with tarfile.open(source) as original, tarfile.open(fileobj=artifact, mode="w:gz") as modified:
+                    for member in original:
+                        data = original.extractfile(member).read()
+                        if violation == "permissions" and member.name == XPI_NAME:
+                            data = self.xpi_with_extra_permission(data)
+                        member.size = len(data)
+                        modified.addfile(member, io.BytesIO(data))
+                    if violation == "path":
+                        extra = tarfile.TarInfo("../outside")
+                        extra.size = 1
+                        modified.addfile(extra, io.BytesIO(b"x"))
+                self.publish(version, version, artifact.getvalue())
+                with self.assertRaisesRegex(ValueError, expected):
+                    stage_update(self.bootstrap, self.feed, self.state, CORE, 1, prepare_package=True)
+                self.assertEqual(json.loads((self.state / "staged.json").read_bytes()), verified)
+                self.assertEqual([path.name for path in (self.state / "packages").iterdir()], [verified["sha256"]])
+                digest = hashlib.sha256(artifact.getvalue()).hexdigest()
+                self.assertFalse((self.state / f"{digest}.tar.gz").exists())
+                self.assertFalse((self.state / "outside").exists())
+
+    def xpi_with_extra_permission(self, data):
+        result = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(data)) as original, zipfile.ZipFile(result, "w") as modified:
+            for member in original.infolist():
+                contents = original.read(member)
+                if member.filename == "manifest.json":
+                    manifest = json.loads(contents)
+                    manifest["permissions"].append("messagesModify")
+                    contents = json.dumps(manifest).encode()
+                modified.writestr(member, contents)
+        return result.getvalue()
 
     def test_fresh_metadata_cannot_roll_back_or_reuse_release_sequence(self):
         self.publish(1, 3, b"current")

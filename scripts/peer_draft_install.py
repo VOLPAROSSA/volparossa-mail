@@ -7,21 +7,30 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 import fcntl
 import gzip
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import tarfile
 import tempfile
 from typing import Final
 import zipfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSION = ROOT / "extensions/volparossa-peer-draft"
 HOST = ROOT / "integration/peer-mail/thunderbird-host.py"
 ADDON_ID = "volparossa-peer-draft@volparossa.local"
 NAME = "org.volparossa.peer_mail"
+XPI_NAME = "volparossa-peer-draft.xpi"
+XPI_SOURCES = ("manifest.json", "background.js", "draft.html", "draft.css", "draft.mjs")
+HOST_MEMBER = "integration/peer-mail/thunderbird-host.py"
+MAX_BUNDLE_EXPANDED = 32 * 1024 * 1024
+MAX_XPI_BYTES = 2 * 1024 * 1024
 MAX_MANIFEST_BYTES = 32 * 1024
 MAX_BACKUP_BYTES = 192 * 1024
 BUNDLE_FILES: Final = (
@@ -34,7 +43,7 @@ BUNDLE_FILES: Final = (
     "integration/peer-mail/import-mime.mjs",
     "integration/peer-mail/pickup.py",
     "integration/peer-mail/send_selected.py",
-    "integration/peer-mail/thunderbird-host.py",
+    HOST_MEMBER,
     "integration/signal-mail/cli.mjs",
     "integration/signal-mail/deposit.py",
     "integration/signal-mail/files.mjs",
@@ -72,8 +81,7 @@ def package_xpi(path: Path, sources: Iterable[Path]) -> None:
 
 
 def package(path: Path) -> None:
-    package_xpi(path, (EXTENSION / name for name in
-                       ("manifest.json", "background.js", "draft.html", "draft.css", "draft.mjs")))
+    package_xpi(path, (EXTENSION / name for name in XPI_SOURCES))
 
 
 def write_bundle(path: Path, sources: dict[str, Path], executable: Path) -> None:
@@ -93,7 +101,7 @@ def write_bundle(path: Path, sources: dict[str, Path], executable: Path) -> None
 def bundle(path: Path) -> None:
     with tempfile.TemporaryDirectory(dir=path.parent) as temp:
         staging = Path(temp)
-        xpi = staging / "volparossa-peer-draft.xpi"
+        xpi = staging / XPI_NAME
         package(xpi)
         sources = {name: ROOT / name for name in BUNDLE_FILES}
         sources[xpi.name] = xpi
@@ -117,10 +125,11 @@ def manifest_bytes(host: Path) -> bytes:
     return data
 
 
-def owner_directory(path: Path) -> None:
+def owner_directory(path: Path, *, private: bool = False) -> None:
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-        raise ValueError("registration and backup directories must be owned and writable only by your account")
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & (0o077 if private else 0o022)):
+        raise ValueError("Mail requires an owner-controlled directory with safe permissions")
 
 
 @contextmanager
@@ -160,6 +169,99 @@ def sync_directory(path: Path) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def check_update_xpi(data: bytes) -> None:
+    if len(data) > MAX_XPI_BYTES:
+        raise ValueError("paired Mail update XPI exceeds its byte limit")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        members = archive.infolist()
+        names = {member.orig_filename for member in members}
+        if (len(members) != len(names) or names != {*XPI_SOURCES, "LICENSE"}
+                or sum(member.file_size for member in members) > MAX_XPI_BYTES
+                or any(member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                       or member.flag_bits & 1
+                       or stat.S_IFMT(member.external_attr >> 16) not in (0, stat.S_IFREG)
+                       for member in members)
+                or archive.testzip() is not None):
+            raise ValueError("invalid paired Mail update XPI contents")
+        addon = json.loads(archive.read("manifest.json"))
+    allowed = {"manifest_version", "name", "version", "description", "browser_specific_settings",
+               "permissions", "optional_permissions", "browser_action", "compose_action",
+               "content_security_policy", "background"}
+    gecko = addon["browser_specific_settings"]["gecko"]
+    permissions = addon.get("permissions")
+    if (not set(addon) <= allowed or type(addon["manifest_version"]) is not int or addon["manifest_version"] != 2
+            or set(addon["browser_specific_settings"]) != {"gecko"}
+            or set(gecko) != {"id", "strict_min_version"} or gecko["id"] != ADDON_ID
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", addon["version"])
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", gecko["strict_min_version"])
+            or not isinstance(permissions, list)
+            or sorted(permissions) != ["accountsRead", "messagesRead", "nativeMessaging"]
+            or addon.get("optional_permissions", []) not in ([], ["compose"])):
+        raise ValueError("paired Mail update XPI changes its identity or permission contract")
+
+
+def update_members(raw: bytes) -> dict[str, bytes]:
+    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+        expanded = stream.read(MAX_BUNDLE_EXPANDED + 1)
+    if len(expanded) > MAX_BUNDLE_EXPANDED:
+        raise ValueError("expanded paired Mail package exceeds its byte limit")
+    allowed = {*BUNDLE_FILES, XPI_NAME}
+    contents = {}
+    with tarfile.open(fileobj=io.BytesIO(expanded), mode="r:") as archive:
+        for member in archive:
+            if (member.name not in allowed or member.name in contents or member.type != tarfile.REGTYPE
+                    or member.pax_headers or member.linkname or member.size <= 0):
+                raise ValueError("invalid paired Mail update package member")
+            with archive.extractfile(member) as payload:
+                contents[member.name] = payload.read()
+    if set(contents) != allowed:
+        raise ValueError("paired Mail update package is incomplete")
+    check_update_xpi(contents[XPI_NAME])
+    return contents
+
+
+def prepare_verified_bundle(package: Path, destination: Path, digest: str, length: int) -> None:
+    raw = read_owner_file(package, length)
+    if len(raw) != length or hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("paired Mail package differs from the verified release")
+    try:
+        contents = {Path(name): data for name, data in update_members(raw).items()}
+    except (EOFError, tarfile.TarError, zipfile.BadZipFile, zlib.error) as exc:
+        raise ValueError("invalid paired Mail update package archive") from exc
+    parents = sorted({parent for path in contents for parent in path.parents if parent != Path(".")},
+                     key=lambda path: len(path.parts))
+    destination.parent.mkdir(mode=0o700, exist_ok=True)
+    owner_directory(destination.parent, private=True)
+    if destination.exists() or destination.is_symlink():
+        owner_directory(destination, private=True)
+        if {path.relative_to(destination) for path in destination.rglob("*")} != set(contents) | set(parents):
+            raise ValueError("prepared Mail package has unexpected files")
+        for parent in parents:
+            owner_directory(destination / parent, private=True)
+        for member, data in contents.items():
+            path = destination / member
+            mode = 0o500 if member.as_posix() == HOST_MEMBER else 0o400
+            if stat.S_IMODE(path.lstat().st_mode) != mode or read_owner_file(path, len(data)) != data:
+                raise ValueError("prepared Mail package has changed")
+        return
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
+        staged = Path(temp)
+        for parent in parents:
+            (staged / parent).mkdir(mode=0o700)
+        for member, data in contents.items():
+            path = staged / member
+            with path.open("xb") as stream:
+                os.fchmod(stream.fileno(), 0o500 if member.as_posix() == HOST_MEMBER else 0o400)
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        for parent in reversed(parents):
+            sync_directory(staged / parent)
+        sync_directory(staged)
+        staged.rename(destination)
+        sync_directory(destination.parent)
 
 
 def write_record(path: Path, data: bytes, *, replace: bool) -> None:
