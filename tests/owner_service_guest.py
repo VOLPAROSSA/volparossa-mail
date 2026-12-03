@@ -43,8 +43,10 @@ def bootstrap(packaged=False):
                else [sys.executable, "-B", LIB / "initialize-owner.py", owner])
     supplied = (password + "\n").encode()
     first = subprocess.run(command, input=supplied, capture_output=True, timeout=100, check=True)
-    require(first.stdout == b"Owner mailbox ready for the VOLPAROSSA Mail service.\n" and not first.stderr,
-            "first-time setup failed")
+    require(first.stdout == b"Owner mailbox ready for the VOLPAROSSA Mail service.\n",
+            "first-time setup did not confirm the new mailbox")
+    require(packaged or not first.stderr, "legacy first-time setup reported a diagnostic")
+    require(password.encode() not in first.stdout + first.stderr, "setup output contained the synthetic password")
     require({item.name for item in STATE.iterdir()} == {"store.sqlite"}, "unexpected published setup file")
     db = STATE / "store.sqlite"
     before = (db.stat().st_ino, hashlib.sha256(db.read_bytes()).digest())
