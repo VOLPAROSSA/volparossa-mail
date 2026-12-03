@@ -60,6 +60,21 @@ def read_paired(path: Path) -> dict[str, bytes]:
     return contents
 
 
+def retain_npm_license(target: Path, package_id: str) -> None:
+    if any((target / name).is_file() for name in ("LICENSE", "license", "license-mit", "license-cc0")):
+        return
+    provenance = HERE / "libsignal-license.json"
+    record = json.loads(provenance.read_bytes())
+    if package_id != record["package"] + "@" + record["version"]:
+        raise PackageInputError("npm_license_missing[" + package_id + "]")
+    source = (HERE / "licenses/libsignal-0.100.0-AGPL-3.0.txt").read_bytes()
+    if len(source) != record["bytes"] or hashlib.sha256(source).hexdigest() != record["sha256"]:
+        raise PackageInputError("npm_license_digest_differs[" + package_id + "]")
+    with (target / "LICENSE").open("xb") as output:
+        output.write(source)
+    shutil.copyfile(provenance, target / "VOLPAROSSA-LICENSE-SOURCE.json")
+
+
 def stage_npm(inputs: Path, destination: Path) -> None:
     lock = json.loads((ROOT / "integration/signal-mail/package-lock.json").read_bytes())["packages"]
     packages = {name: record for name, record in lock.items() if name}
@@ -77,8 +92,7 @@ def stage_npm(inputs: Path, destination: Path) -> None:
         target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         with verified_archive(inputs / Path(url.path).name, ("sha512", digest), 256 * 1024**2) as source:
             extract_archive(source, target, "package")
-        if not any((target / name).is_file() for name in ("LICENSE", "license", "license-mit", "license-cc0")):
-            raise PackageInputError("npm_license_missing")
+        retain_npm_license(target, name.removeprefix("node_modules/") + "@" + record["version"])
     native = destination / "@signalapp/libsignal-client" / SIGNAL_MODULE
     if hashlib.sha256(native.read_bytes()).hexdigest() != SIGNAL_SHA256:
         raise PackageInputError("signal_native_module_differs")
@@ -117,7 +131,7 @@ def stage_payload(inputs: PackageInputs, staging: Path) -> str:
         shutil.copyfile(ROOT / name, notices / name)
     shutil.copyfile(ROOT / "third_party/MPL-2.0.txt", notices / "Thunderbird-MPL-2.0.txt")
     shutil.copyfile(runtime / "node/LICENSE", notices / "Node-LICENSE.txt")
-    for name in ("node-linux-x64.json", "README.md", "copyright"):
+    for name in ("node-linux-x64.json", "libsignal-license.json", "README.md", "copyright"):
         shutil.copyfile(HERE / name, notices / name)
     with zipfile.ZipFile(io.BytesIO(contents[XPI_NAME])) as addon:
         version = json.loads(addon.read("manifest.json"))["version"]

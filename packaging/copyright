@@ -32,9 +32,11 @@ License: MIT and other-licenses
 Files: usr/lib/volparossa-mail/app/integration/signal-mail/node_modules/@signalapp/libsignal-client/*
 Copyright: See the unchanged upstream LICENSE in this package directory.
 License: AGPL-3.0-only
- The original LICENSE is retained beside the package files.
+ The npm archive omits the license text. The upstream LICENSE from commit
+ 857c4dca03537dc5e395a5e1eda6bf18f59c3601 is supplied unchanged beside the
+ package files. VOLPAROSSA-LICENSE-SOURCE.json records its exact identity.
  Source is available from
- https://github.com/signalapp/libsignal/tree/v0.100.0 .
+ https://github.com/signalapp/libsignal/tree/857c4dca03537dc5e395a5e1eda6bf18f59c3601 .
 
 Files: usr/lib/volparossa-mail/app/integration/signal-mail/node_modules/node-gyp-build/*
 Copyright: See the unchanged upstream LICENSE in this package directory.

@@ -12,6 +12,8 @@ on:
       - 'packaging/mail_debian.py'
       - 'packaging/verified_archives.py'
       - 'packaging/node-linux-x64.json'
+      - 'packaging/libsignal-license.json'
+      - 'packaging/licenses/**'
       - 'packaging/volparossa-mail'
       - 'packaging/README.md'
       - 'packaging/copyright'
@@ -80,6 +82,9 @@ jobs:
           cmp build/debian-output/first.deb build/debian-output/second.deb
           dpkg-deb --fsys-tarfile build/debian-output/first.deb \
             | tar -xOf - ./usr/share/doc/volparossa-mail/copyright | cmp - packaging/copyright
+          dpkg-deb --fsys-tarfile build/debian-output/first.deb \
+            | tar -xOf - ./usr/lib/volparossa-mail/app/integration/signal-mail/node_modules/@signalapp/libsignal-client/LICENSE \
+            | cmp - packaging/licenses/libsignal-0.100.0-AGPL-3.0.txt
           dpkg-deb --control build/debian-output/first.deb build/debian-output/control
           test "$(find build/debian-output/control -type f | wc -l)" = 1
           test -f build/debian-output/control/control

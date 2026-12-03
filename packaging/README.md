@@ -37,6 +37,10 @@ assembly has no network operations. It stages the exact lock-authenticated npm
 package contents, including upstream licenses, and retains the Node license,
 Thunderbird distribution notices, MPL text and source references.
 
+The locked libsignal npm archive omits its license text. The package supplies
+the unchanged upstream license from its exact release commit, records its
+source in `libsignal-license.json` and verifies that license before staging.
+
 The candidate has no maintainer scripts. Application first launch uses an
 explicitly selected existing owner-private profile directory.
 

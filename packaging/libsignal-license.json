@@ -1,0 +1,11 @@
+{
+  "package": "@signalapp/libsignal-client",
+  "version": "0.100.0",
+  "license": "AGPL-3.0-only",
+  "repository": "https://github.com/signalapp/libsignal",
+  "revision": "857c4dca03537dc5e395a5e1eda6bf18f59c3601",
+  "upstream_path": "LICENSE",
+  "file": "licenses/libsignal-0.100.0-AGPL-3.0.txt",
+  "bytes": 34523,
+  "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+}

@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
+import base64
 import hashlib
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packaging"))
@@ -83,6 +86,61 @@ class DebianPackageInputs(unittest.TestCase):
         with archive.open("rb") as source, self.assertRaises(PackageInputError) as error:
             copy_node(source, self.root / "node")
         self.assertEqual(error.exception.reason, "node_runtime_incomplete")
+
+    def test_libsignal_notice_is_supplied_when_locked_npm_archive_omits_license(self) -> None:
+        fixture_root, inputs, destination = (self.root / name for name in ("source", "archives", "modules"))
+        lock_path = fixture_root / "integration/signal-mail/package-lock.json"
+        lock_path.parent.mkdir(parents=True)
+        inputs.mkdir()
+        binary = b"inert native-module fixture"
+        rows = (
+            ("@signalapp/libsignal-client", "0.100.0",
+             {"prebuilds/linux-x64/@signalapp+libsignal-client.node": binary}),
+            ("node-gyp-build", "4.8.4", {"LICENSE": b"original MIT notice"}),
+            ("type-fest", "4.41.0", {"license-mit": b"original MIT", "license-cc0": b"original CC0"}),
+        )
+        records = {"": {}}
+        for name, version, files in rows:
+            filename = name.rsplit("/", 1)[-1] + "-" + version + ".tgz"
+            archive = inputs / filename
+            with tarfile.open(archive, "w:gz") as output:
+                for path, body in files.items():
+                    entry = tarfile.TarInfo("package/" + path)
+                    entry.size = len(body)
+                    output.addfile(entry, io.BytesIO(body))
+            integrity = base64.b64encode(hashlib.sha512(archive.read_bytes()).digest()).decode("ascii")
+            records["node_modules/" + name] = {
+                "version": version, "resolved": "https://registry.npmjs.org/" + filename,
+                "integrity": "sha512-" + integrity,
+            }
+        lock_path.write_text(json.dumps({"packages": records}))
+        with patch.object(package, "ROOT", fixture_root), patch.object(
+                package, "SIGNAL_SHA256", hashlib.sha256(binary).hexdigest()):
+            package.stage_npm(inputs, destination)
+        retained = destination / "@signalapp/libsignal-client/LICENSE"
+        self.assertEqual(retained.read_bytes(), (ROOT / "packaging/licenses/libsignal-0.100.0-AGPL-3.0.txt").read_bytes())
+        self.assertEqual((destination / "node-gyp-build/LICENSE").read_bytes(), b"original MIT notice")
+        self.assertEqual((destination / "type-fest/license-cc0").read_bytes(), b"original CC0")
+
+    def test_missing_license_diagnostic_identifies_the_exact_package(self) -> None:
+        target = self.root / "unknown"
+        target.mkdir()
+        with self.assertRaises(PackageInputError) as error:
+            package.retain_npm_license(target, "unexpected-package@1.2.3")
+        self.assertEqual(error.exception.reason, "npm_license_missing[unexpected-package@1.2.3]")
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_substituted_supplementary_license_is_refused_before_staging(self) -> None:
+        inputs, target = self.root / "supplement", self.root / "package"
+        (inputs / "licenses").mkdir(parents=True)
+        target.mkdir()
+        manifest = (ROOT / "packaging/libsignal-license.json").read_bytes()
+        (inputs / "libsignal-license.json").write_bytes(manifest)
+        (inputs / "licenses/libsignal-0.100.0-AGPL-3.0.txt").write_bytes(b"substituted license text")
+        with patch.object(package, "HERE", inputs), self.assertRaises(PackageInputError) as error:
+            package.retain_npm_license(target, "@signalapp/libsignal-client@0.100.0")
+        self.assertEqual(error.exception.reason, "npm_license_digest_differs[@signalapp/libsignal-client@0.100.0]")
+        self.assertEqual(list(target.iterdir()), [])
 
     def test_paired_archive_must_match_the_selected_source_checkout(self) -> None:
         archive = self.root / "paired.tar.gz"
