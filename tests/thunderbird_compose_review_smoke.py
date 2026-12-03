@@ -17,6 +17,7 @@ from smoke_thunderbird_stalwart import PREFERENCES, port_open, retire, stage_thu
 from thunderbird_composed_draft import (COMPOSE, COMPOSE_WINDOW, FOLDER, REVIEW_WINDOW, SAVED_VERSION,
     allow_compose_review, click_compose_review, compose_review_page, wait_compose_review)
 from thunderbird_import_ui import Display, Marionette, wait_for
+from thunderbird_peer_draft_guest import manager_active
 
 ADDON = "volparossa-peer-draft@volparossa.local"
 PAIRED = "The recipient is paired. Send this saved version, including its attachments, into private custody."
@@ -176,12 +177,7 @@ def main(args):
                 with subprocess.Popen(["/usr/bin/openbox", "--sm-disable"], stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL, start_new_session=True) as manager:
                     try:
-                        def active_manager():
-                            assert manager.poll() is None
-                            owner = subprocess.check_output(["xprop", "-root", "_NET_SUPPORTING_WM_CHECK"], timeout=3)
-                            return b"window id # 0x" in owner
-
-                        wait_for(active_manager)
+                        wait_for(lambda: manager_active(manager))
                         hashes = {}
                         for theme in ("light", "dark"):
                             for arm, bundle in (("before", args.before), ("after", args.after)):
