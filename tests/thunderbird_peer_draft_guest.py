@@ -782,9 +782,10 @@ def compose_review(work, upgrade=False, managed_upgrade=False):
             review_upgraded_draft(driver, screen, upgrade_uri, version)
         else:
             install_paired_extension(driver)
-        uri, _ = save_in_composer(driver, screen, attachment)
+        uri, _ = save_in_composer(driver, screen, attachment, prefer_paired=True)
         review_unpaired_draft(driver, screen, uri, work)
-    receipt = {"saved_local_review": True, "returned_to_main_review": True, "unpaired_send_disabled": True}
+    receipt = {"saved_local_review": True, "returned_to_main_review": True, "unpaired_send_disabled": True,
+               "send_opened_preferred_review": True}
     if upgrade:
         subprocess.run(installer + ["restore-host", "--backup", backup],
                        check=True, stdout=subprocess.DEVNULL, timeout=10)

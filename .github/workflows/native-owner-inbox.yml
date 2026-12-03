@@ -114,7 +114,7 @@ jobs:
             --thunderbird-archive build/thunderbird.tar.xz --xvfb /usr/bin/Xvfb \
             > build/compose-review.json
           jq -e '.saved_local_review and .returned_to_main_review and .unpaired_send_disabled
-            and .upgrade_and_rollback_preserved_draft' build/compose-review.json
+            and .send_opened_preferred_review and .upgrade_and_rollback_preserved_draft' build/compose-review.json
 
       - id: update-runtime
         uses: ./.github/actions/mail-update-runtime
