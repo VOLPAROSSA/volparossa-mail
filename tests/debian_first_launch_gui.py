@@ -71,6 +71,21 @@ def verify_registration(profile: Path) -> None:
     print("Selected profile inode, private native registration, host executable and Node binding verified.", flush=True)
 
 
+def capture_address_book(screenshot: Path) -> None:
+    subprocess.run(["scrot", screenshot], check=True, timeout=10)
+    initial_frame = screenshot.read_bytes()
+    subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+shift+b"], check=True, timeout=5)
+
+    def frame_changed() -> bool:
+        screenshot.unlink()
+        subprocess.run(["scrot", screenshot], check=True, timeout=10)
+        return screenshot.read_bytes() != initial_frame
+
+    wait_for(frame_changed, 15)
+    screenshot.chmod(0o644)
+    print("The X11 view changed after opening the local Address Book.", flush=True)
+
+
 def exercise(profile: Path) -> None:
     with zipfile.ZipFile(XPI) as archive:
         manifest = json.loads(archive.read("manifest.json"))
@@ -98,9 +113,7 @@ def exercise(profile: Path) -> None:
             print(f"Paired add-on active, version {manifest['version']}, XPI SHA-256 "
                   f"{hashlib.sha256(installed.read_bytes()).hexdigest()}.", flush=True)
             verify_registration(profile)
-            screenshot = Path("/evidence/first-launch.png")
-            subprocess.run(["scrot", screenshot], check=True, timeout=10)
-            screenshot.chmod(0o644)
+            capture_address_book(Path("/evidence/first-launch.png"))
         except (AssertionError, OSError, RuntimeError, subprocess.SubprocessError):
             log_end = errors.seek(0, os.SEEK_END)
             errors.seek(max(0, log_end - 4096))
