@@ -68,8 +68,10 @@ def verify_imap_certificate(ca):
 
 
 def trust_imap_ca(profile, ca):
-    quiet("certutil", "-N", "--empty-password", "-d", "sql:" + str(profile))
-    quiet("certutil", "-A", "-d", "sql:" + str(profile), "-t", "C,,", "-n", "Isolated Mail CA", "-i", ca)
+    database = "sql:" + str(profile)
+    if not (profile / "cert9.db").is_file():
+        quiet("certutil", "-N", "--empty-password", "-d", database)
+    quiet("certutil", "-A", "-d", database, "-t", "C,,", "-n", "Isolated Mail CA", "-i", ca)
 
 
 def open_profile(private, ca, prefs):

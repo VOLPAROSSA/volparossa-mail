@@ -14,6 +14,7 @@ on:
       - 'tests/debian_first_launch_gui.py'
       - 'tests/debian_mail_roundtrip.py'
       - 'tests/standalone-mail-installer-pin.json'
+      - 'tests/standalone-mail-upgrade-pin.json'
       - 'tests/standalone-mail-stalwart-pin.json'
       - 'tests/thunderbird_composed_draft.py'
 
@@ -42,22 +43,24 @@ jobs:
           path: build/core-source
           persist-credentials: false
           sparse-checkout: tests/packaging
-      - name: Verify the original installer and Stalwart runtime
+      - name: Verify both original installers and the Stalwart runtime
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           core=build/core-source/tests/packaging
           python3 -B "$core/original-actions-artifacts.py" tests/standalone-mail-installer-pin.json "$RUNNER_TEMP/mail-input"
+          python3 -B "$core/original-actions-artifacts.py" tests/standalone-mail-upgrade-pin.json "$RUNNER_TEMP/mail-upgrade"
+          mv "$RUNNER_TEMP/mail-upgrade/next.tar.gz" "$RUNNER_TEMP/mail-input/"
           python3 -B "$core/original-actions-artifacts.py" tests/standalone-mail-stalwart-pin.json "$RUNNER_TEMP/stalwart-input"
           tar -xOzf "$RUNNER_TEMP/stalwart-input/stalwart-runtime.tar.gz" bin/stalwart > "$RUNNER_TEMP/stalwart"
           printf '%s  %s\n' 92b0f16123cf08e603fd677bbff5fe15708585c764cbbab4a9bea6e7ec12bb24 "$RUNNER_TEMP/stalwart" | sha256sum --check
           chmod 0555 "$RUNNER_TEMP/stalwart"
-      - name: Install the standalone Mail download on clean Debian 13
+      - name: Install the previous Mail package and upgrade it through the shared installer
         run: |
           set -euo pipefail
-          docker build --tag volparossa-standalone-mail-proof -f - "$RUNNER_TEMP/mail-input" <<'DOCKERFILE'
-          FROM debian:13-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+          cat >"$RUNNER_TEMP/mail-roundtrip.Dockerfile" <<'DOCKERFILE'
+          FROM debian:13-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d AS previous
           RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
               ca-certificates dbus-x11 libnss3-tools openbox openssl xauth xvfb
           RUN --mount=type=bind,source=mail.tar.gz,target=/tmp/mail.tar.gz,readonly \
@@ -68,8 +71,24 @@ jobs:
               && dpkg-query -W -f='${Status} ${Version}\n' volparossa-mail | grep -Fx 'install ok installed 0.1.7-4' \
               && dpkg-query -W -f='${Status} ${Version}\n' volparossa volparossa-private-dns-worker | grep -Fxc 'install ok installed 0.1.0-1' | grep -Fx 2 \
               && useradd --create-home --uid 10001 --user-group mail-owner \
-              && rm -r /tmp/mail-input /var/lib/apt/lists
+              && chmod 0700 /home/mail-owner \
+              && rm -r /tmp/mail-input
+          FROM previous AS upgraded
+          RUN --mount=type=bind,source=next.tar.gz,target=/tmp/next.tar.gz,readonly \
+              mkdir /tmp/mail-next && tar -xzf /tmp/next.tar.gz -C /tmp/mail-next \
+              && sha256sum /usr/bin/volparossa /usr/bin/volparossa-agent > /tmp/core.sha256 \
+              && version=$(dpkg-deb --field /tmp/mail-next/installer/app.deb Version) \
+              && dpkg --compare-versions "$version" gt 0.1.7-4 \
+              && rm /tmp/mail-next/installer/core.deb /tmp/mail-next/installer/private-dns-worker.deb \
+              && printf 'y\n' | /tmp/mail-next/installer/install --upgrade --install \
+              && dpkg-query -W -f='${Status} ${Version}\n' volparossa-mail | grep -Fx "install ok installed $version" \
+              && sha256sum --check --strict /tmp/core.sha256 \
+              && rm -r /tmp/mail-next /tmp/core.sha256 /var/lib/apt/lists
           DOCKERFILE
+          docker build --tag volparossa-standalone-mail-previous --target previous \
+            -f "$RUNNER_TEMP/mail-roundtrip.Dockerfile" "$RUNNER_TEMP/mail-input"
+          docker build --tag volparossa-standalone-mail-proof --target upgraded \
+            -f "$RUNNER_TEMP/mail-roundtrip.Dockerfile" "$RUNNER_TEMP/mail-input"
       - name: Send and reopen the same message through the installed Thunderbird
         run: |
           set -euo pipefail
@@ -81,26 +100,35 @@ jobs:
           for file in "${files[@]}"; do
             mounts+=(--mount "type=bind,src=$PWD/$file,dst=/qa/${file##*/},readonly")
           done
-          docker run --rm --init --network none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
-            --user mail-owner --shm-size 256m --tmpfs /tmp:rw,nosuid,nodev,size=256m \
-            --tmpfs /home/mail-owner:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 \
-            --tmpfs /run/user/10001:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 \
-            --tmpfs /opt/work:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 \
-            --env HOME=/home/mail-owner --env XDG_RUNTIME_DIR=/run/user/10001 \
-            --env GDK_BACKEND=x11 --env MOZ_CRASHREPORTER_DISABLE=1 \
-            --mount "type=bind,src=$RUNNER_TEMP/stalwart,dst=/opt/stalwart,readonly" "${mounts[@]}" \
-            volparossa-standalone-mail-proof xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' \
-            dbus-run-session -- sh -ec '
-              openbox --sm-disable >/dev/null 2>&1 &
-              manager=$!
-              trap "kill $manager; wait $manager || true" EXIT
-              python3 -B /qa/debian_mail_roundtrip.py
-            ' | tee build/standalone-mail-proof/guest.log
-          jq -e --arg revision "$(git rev-parse HEAD)" --arg installer "$(sha256sum "$RUNNER_TEMP/mail-input/mail.tar.gz" | cut -d" " -f1)" \
+          volume=$(docker volume create)
+          trap 'docker volume rm "$volume" >/dev/null' EXIT
+          run_mail() {
+            local image=$1
+            shift
+            docker run --rm --init --network none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+              --user mail-owner --shm-size 256m --tmpfs /tmp:rw,nosuid,nodev,size=256m \
+              --mount "type=volume,src=$volume,dst=/home/mail-owner" \
+              --tmpfs /run/user/10001:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 \
+              --tmpfs /opt/work:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 \
+              --env HOME=/home/mail-owner --env XDG_RUNTIME_DIR=/run/user/10001 \
+              --env GDK_BACKEND=x11 --env MOZ_CRASHREPORTER_DISABLE=1 \
+              --mount "type=bind,src=$RUNNER_TEMP/stalwart,dst=/opt/stalwart,readonly" "${mounts[@]}" \
+              "$image" xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' dbus-run-session -- sh -ec '
+                openbox --sm-disable >/dev/null 2>&1 &
+                manager=$!
+                trap "kill $manager; wait $manager || true" EXIT
+                python3 -B /qa/debian_mail_roundtrip.py "$@"
+              ' roundtrip "$@"
+          }
+          run_mail volparossa-standalone-mail-previous --enroll-before-upgrade | tee build/standalone-mail-proof/baseline.log
+          run_mail volparossa-standalone-mail-proof | tee build/standalone-mail-proof/guest.log
+          jq -e --arg revision "$(git rev-parse HEAD)" --arg installer "$(sha256sum "$RUNNER_TEMP/mail-input/next.tar.gz" | cut -d" " -f1)" \
             --arg stalwart "$(sha256sum "$RUNNER_TEMP/stalwart" | cut -d" " -f1)" '
               select(.smtp_messages_delivered == 1 and .same_message_opened_over_imap_tls
                 and .untrusted_certificate_rejected and .same_package_profile_after_reopen
-                and .paired_addon_version == "0.1.7" and .message_bytes > 0 and .process_groups_joined)
+                and .previous_addon_version == "0.1.7" and .paired_addon_version != .previous_addon_version
+                and .existing_account_preserved and .existing_profile_used_after_upgrade
+                and .message_bytes > 0 and .process_groups_joined)
               | . + {source_revision:$revision, installer_sha256:$installer, stalwart_sha256:$stalwart}
             ' < <(tail -n 1 build/standalone-mail-proof/guest.log) > build/standalone-mail-proof/roundtrip.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
