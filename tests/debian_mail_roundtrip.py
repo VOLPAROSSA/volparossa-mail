@@ -24,6 +24,7 @@ from thunderbird_import_ui import Display, Marionette, wait_for
 import thunderbird_owner_inbox as reader
 
 PRIVATE = Path("/opt/work/private")
+BASELINE = Path.home() / ".mail-roundtrip-baseline.json"
 CREATE_SENDER = """
 const {MailServices} = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
 const account = MailServices.accounts.createAccount();
@@ -35,6 +36,11 @@ account.incomingServer = incoming;
 account.addIdentity(identity);
 incoming.valid = true;
 document.querySelector("account-hub-container")?.modal?.close();
+"""
+RETAINED_SENDER = """
+const {MailServices} = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
+return MailServices.accounts.allIdentities.filter(identity =>
+    identity.email === "sender@example.test" && identity.fullName === "Synthetic Sender").length === 1;
 """
 
 
@@ -56,7 +62,8 @@ def client(selection, log):
             assert retire(process) and not port_open(2828), "Mail did not stop cleanly"
 
 
-def send(selection, owner, log):
+@contextmanager
+def open_account(selection, log, *, version, retain_sender):
     with client(selection, log), socket.create_connection(("127.0.0.1", 2828), timeout=15) as conn:
         with conn.makefile("rwb") as stream:
             driver = Marionette(stream)
@@ -67,13 +74,42 @@ def send(selection, owner, log):
             assert (capability["browserVersion"], capability["moz:buildID"]) == ("157.0", "20260928193122")
             driver.command("Marionette:SetContext", value="chrome")
             wait_for(lambda: driver.chrome(reader.PANE + "return !!pane?.folderPane"), 25)
-            driver.chrome(CREATE_SENDER)
-            screen = Display()
             try:
-                send_in_composer(driver, screen, ADDON, receiver.SMTP_PORT, owner)
+                wait_for(lambda: active_addon(selection.profile, version), 45)
+                if retain_sender:
+                    assert driver.chrome(RETAINED_SENDER), "original Thunderbird account was not retained"
+                else:
+                    driver.chrome(CREATE_SENDER)
+                yield driver
             finally:
-                screen.x.XCloseDisplay(screen.display)
-            driver.command("Marionette:Quit", flags=["eAttemptQuit"])
+                driver.command("Marionette:Quit", flags=["eAttemptQuit"])
+
+
+def installed_profile():
+    sys.path.insert(0, str(PACKAGE / "app/scripts"))
+    from mail_first_launch import default_profile, plan
+
+    subprocess.run(["/usr/bin/volparossa-mail", "--prepare-only"], check=True, timeout=30)
+    profile = default_profile()
+    selection = plan(profile, PACKAGE / "app", Path(os.environ["XDG_RUNTIME_DIR"]))
+    verify_registration(profile)
+    with ZipFile(XPI) as archive:
+        version = json.loads(archive.read("manifest.json"))["version"]
+    return selection, version
+
+
+def enroll_before_upgrade(log):
+    selection, version = installed_profile()
+    assert not BASELINE.exists()
+    with open_account(selection, log, version=version, retain_sender=False) as driver:
+        assert driver.chrome(RETAINED_SENDER)
+    installed = selection.profile / "extensions" / f"{ADDON}.xpi"
+    assert installed.read_bytes() == XPI.read_bytes()
+    info = selection.profile.stat()
+    baseline = {"device": info.st_dev, "inode": info.st_ino, "addon_version": version}
+    with BASELINE.open("x") as marker:
+        json.dump(baseline, marker)
+    return baseline
 
 
 def delivered_message(owner, password, account):
@@ -96,15 +132,13 @@ def delivered_message(owner, password, account):
 
 
 def exercise(log, processes, progress):
-    sys.path.insert(0, str(PACKAGE / "app/scripts"))
-    from mail_first_launch import default_profile, plan
-
     progress["phase"] = "install-owned-profile"
-    subprocess.run(["/usr/bin/volparossa-mail", "--prepare-only"], check=True, timeout=30)
-    profile = default_profile()
-    selection = plan(profile, PACKAGE / "app", Path(os.environ["XDG_RUNTIME_DIR"]))
-    verify_registration(profile)
+    baseline = json.loads(BASELINE.read_bytes())
+    selection, version = installed_profile()
+    profile = selection.profile
     profile_stat = profile.stat()
+    assert (profile_stat.st_dev, profile_stat.st_ino) == (baseline["device"], baseline["inode"])
+    assert version != baseline["addon_version"] and active_addon(profile, baseline["addon_version"])
     admin, password = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     server.write_json(PRIVATE / "store.json", {"@type": "Sqlite", "path": str(PRIVATE / "store.sqlite"),
                                               "poolWorkers": 2, "poolMaxConnections": 4})
@@ -123,11 +157,15 @@ def exercise(log, processes, progress):
     reader.verify_imap_certificate(ca)
     reader.trust_imap_ca(profile, ca)
     progress["phase"] = "send-native-smtp"
-    send(selection, owner, log)
+    with open_account(selection, log, version=version, retain_sender=True) as driver:
+        screen = Display()
+        try:
+            send_in_composer(driver, screen, ADDON, receiver.SMTP_PORT, owner)
+        finally:
+            screen.x.XCloseDisplay(screen.display)
     with XPI.open("rb") as package_xpi:
         xpi_sha256 = hashlib.file_digest(package_xpi, "sha256").hexdigest()
-    with ZipFile(XPI) as archive:
-        version = json.loads(archive.read("manifest.json"))["version"]
+    assert (profile / "extensions" / f"{ADDON}.xpi").read_bytes() == XPI.read_bytes()
     assert active_addon(profile, version)
     progress["phase"] = "verify-smtp-delivery"
     message_id, size, digest = delivered_message(owner, password, account)
@@ -139,7 +177,9 @@ def exercise(log, processes, progress):
     assert os.path.samestat(profile_stat, profile.stat()) and active_addon(profile, version)
     return {"smtp_messages_delivered": 1, "same_message_opened_over_imap_tls": True,
             "untrusted_certificate_rejected": True, "message_bytes": size, "message_sha256": digest,
-            "same_package_profile_after_reopen": True, "paired_addon_version": version, "paired_addon_sha256": xpi_sha256}
+            "same_package_profile_after_reopen": True, "paired_addon_version": version, "paired_addon_sha256": xpi_sha256,
+            "previous_addon_version": baseline["addon_version"], "existing_account_preserved": True,
+            "existing_profile_used_after_upgrade": True}
 
 
 if __name__ == "__main__":
@@ -150,7 +190,12 @@ if __name__ == "__main__":
     try:
         PRIVATE.mkdir(mode=0o700)
         with tempfile.TemporaryFile(dir=PRIVATE) as log:
-            receipt = exercise(log, processes, progress)
+            if sys.argv[1:] == ["--enroll-before-upgrade"]:
+                receipt = enroll_before_upgrade(log)
+            elif not sys.argv[1:]:
+                receipt = exercise(log, processes, progress)
+            else:
+                raise ValueError("unexpected round-trip arguments")
     except Exception:
         print(json.dumps(progress), file=sys.stderr, flush=True)
         raise

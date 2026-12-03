@@ -1,0 +1,24 @@
+[
+  {
+    "repository": "VOLPAROSSA/volparossa",
+    "workflow": ".github/workflows/mail-app-bundle.yml",
+    "revision": "03d537c442a6b2a05bf05153cb4936a2117c4bc7",
+    "run": 47206277579,
+    "attempt": 1,
+    "artifact": 15775465751,
+    "name": "mail-app-candidate-03d537c442a6b2a05bf05153cb4936a2117c4bc7-1",
+    "bytes": 181968874,
+    "sha256": "bf7206b1d5c39c69fffd6f83f40851974345bf5c751b4b3aeb119cc5ef1f4d2d",
+    "files": {
+      "volparossa-mail-debian13-amd64.tar.gz": {
+        "bytes": 181921536,
+        "sha256": "21ee63518f9785c94ada81fc2cede3b780887929af698aa017c4ea24bc8d3e92",
+        "output": "next.tar.gz"
+      },
+      "volparossa-mail-debian13-amd64.tar.gz.sha256": {
+        "bytes": 104,
+        "sha256": "3e9d7dbb1bc9d8e20608b792e3d3d08c37c64966ce3c093e1a6f1bf8454a4"
+      }
+    }
+  }
+]
