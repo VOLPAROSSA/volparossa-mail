@@ -531,7 +531,7 @@ def managed_selection(work, update_python, core_revision):
     shutil.copytree(PREVIOUS_PACKAGE, current)
     current.chmod(0o700)
     shutil.copytree(ROOT / "integration/signal-mail/node_modules", store / "node_modules", symlinks=True)
-    installed = current / CURRENT_XPI.name
+    installed = current / PREVIOUS_XPI.name
     before_xpi = installed.read_bytes()
     before_host = (current / "integration/peer-mail/thunderbird-host.py").read_bytes()
     before_contacts = (owner / "address-book.json").read_bytes()
@@ -571,7 +571,7 @@ def managed_selection(work, update_python, core_revision):
         installed_sha = verify_managed_bundle(driver, profile, installed, version)
         review_upgraded_draft(driver, screen, uri, version)
     previous = store / f"previous-for-{release['sha256']}" / "package"
-    assert (previous / CURRENT_XPI.name).read_bytes() == before_xpi
+    assert (previous / PREVIOUS_XPI.name).read_bytes() == before_xpi
     assert (previous / "integration/peer-mail/thunderbird-host.py").read_bytes() == before_host
     assert manifest.read_bytes() == before_registration and manifest.with_suffix(".node").readlink() == before_node
     assert MANAGED_POLICY.read_bytes() == before_policy and (owner / "address-book.json").read_bytes() == before_contacts
