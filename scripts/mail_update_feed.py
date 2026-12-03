@@ -81,28 +81,19 @@ def verify_offer(
     expected.check(release)
 
 
-def prepare_feed(root: Path, feed: Path, output: Path, expected: ExpectedRelease) -> dict:
-    if (not GIT_REVISION.fullmatch(expected.core_revision) or not GIT_REVISION.fullmatch(expected.mail_revision)
-            or not SHA256.fullmatch(expected.archive_sha256) or expected.sequence < 1
-            or not 0 <= expected.rollout_percent <= 100
-            or (expected.recovery_for is not None and not SHA256.fullmatch(expected.recovery_for))):
-        raise ReleaseError("invalid expected Mail release values")
-    parent = output.parent.resolve(strict=True)
-    destination = parent / output.name
-    feed_directory = feed.resolve(strict=True)
-    if root.resolve(strict=True).is_relative_to(feed_directory):
-        raise ReleaseError("the independently trusted root must be outside the signed feed")
-    info = parent.stat()
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
-            or os.path.lexists(destination) or destination.is_relative_to(feed_directory)):
+def export_archive(root: bytes, feed_fd: int, parent_fd: int, output: Path, expected: ExpectedRelease) -> tuple[int, str]:
+    parent = Path(f"/proc/self/fd/{parent_fd}")
+    intended_parent = parent.resolve(strict=True)
+    feed_directory = Path(f"/proc/self/fd/{feed_fd}").resolve(strict=True)
+    info = os.fstat(parent_fd)
+    if (not output.name or info.st_uid != os.getuid() or info.st_mode & 0o022
+            or os.path.lexists(parent / output.name) or (intended_parent / output.name).is_relative_to(feed_directory)):
         raise ReleaseError("a fresh output in an owner-controlled directory outside the signed feed is required")
-    root_bytes = read_bootstrap(root, scheduled=True)
     with tempfile.TemporaryDirectory(prefix=".mail-peer-feed-", dir=parent) as temporary:
         workspace = Path(temporary)
         draft = workspace / "feed.zip"
-        with directory(feed) as feed_fd:
-            recorded = RecordedFeed(feed_fd)
-            verify_offer(recorded, root_bytes, workspace / "source-check", expected, prepare_package=False)
+        recorded = RecordedFeed(feed_fd)
+        verify_offer(recorded, root, workspace / "source-check", expected, prepare_package=False)
         with draft.open("x+b") as output_stream:
             os.fchmod(output_stream.fileno(), 0o600)
             with zipfile.ZipFile(output_stream, "w", allowZip64=False) as archive:
@@ -115,14 +106,29 @@ def prepare_feed(root: Path, feed: Path, output: Path, expected: ExpectedRelease
                 raise ReleaseError("Mail peer feed archive exceeds the size limit")
             files = bound_feed_directory(output_stream, length)
             with zipfile.ZipFile(output_stream) as archive:
-                verify_offer(ArchiveFetcher(archive, files), root_bytes, workspace / "archive-check", expected,
+                verify_offer(ArchiveFetcher(archive, files), root, workspace / "archive-check", expected,
                              prepare_package=True)
             output_stream.seek(0)
             checksum = hashlib.file_digest(output_stream, "sha256").hexdigest()
             os.fsync(output_stream.fileno())
-        os.link(draft, destination)
-        with directory(parent) as parent_fd:
-            os.fsync(parent_fd)
+        if parent.resolve(strict=True) != intended_parent or output.parent.resolve(strict=True) != intended_parent:
+            raise ReleaseError("Mail peer feed output directory moved during export")
+        os.link(draft, output.name, dst_dir_fd=parent_fd, follow_symlinks=False)
+        os.fsync(parent_fd)
+    return length, checksum
+
+
+def prepare_feed(root: Path, feed: Path, output: Path, expected: ExpectedRelease) -> dict:
+    if (not GIT_REVISION.fullmatch(expected.core_revision) or not GIT_REVISION.fullmatch(expected.mail_revision)
+            or not SHA256.fullmatch(expected.archive_sha256) or expected.sequence < 1
+            or not 0 <= expected.rollout_percent <= 100
+            or (expected.recovery_for is not None and not SHA256.fullmatch(expected.recovery_for))):
+        raise ReleaseError("invalid expected Mail release values")
+    with directory(feed) as feed_fd, directory(output.parent.resolve(strict=True)) as parent_fd:
+        if root.resolve(strict=True).is_relative_to(Path(f"/proc/self/fd/{feed_fd}").resolve(strict=True)):
+            raise ReleaseError("the independently trusted root must be outside the signed feed")
+        root_bytes = read_bootstrap(root, scheduled=True)
+        length, checksum = export_archive(root_bytes, feed_fd, parent_fd, output, expected)
     return {
         "name": PEER_FEED_NAME, "content_type": PEER_FEED_TYPE,
         "feed_bytes": length, "feed_sha256": checksum, "archive_sha256": expected.archive_sha256,

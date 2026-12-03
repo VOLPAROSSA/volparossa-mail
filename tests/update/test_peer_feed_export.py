@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from securesystemslib.signer import CryptoSigner
@@ -17,6 +18,7 @@ from tuf.ngclient import Updater
 
 from mail_feed_fixture import MailFeedFixture, SCRIPTS
 from mail_update import ArchiveFetcher, TARGET, UPDATE_HOST, bound_feed_directory
+import mail_update_feed
 from peer_draft_install import bundle
 
 
@@ -171,3 +173,38 @@ class PeerFeedExport(unittest.TestCase):
         self.authority.publish(2, 2, incomplete, managed_protocol=1, rollout_percent=30)
         self.assert_refused(self.export(), "paired Mail update package is incomplete")
         self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_swapped_output_ancestor_cannot_redirect_publication_into_the_feed(self):
+        ancestor = self.work / "publication"
+        ancestor.mkdir(mode=0o700)
+        output_parent = ancestor / "export"
+        output_parent.mkdir(mode=0o700)
+        replacement = self.authority.feed / "export"
+        replacement.mkdir(mode=0o700)
+        original_feed = {path.relative_to(self.authority.feed): path.read_bytes()
+                         for path in self.authority.feed.rglob("*") if path.is_file()}
+        held_ancestor = self.work / "held-publication"
+        original_temporary_directory = tempfile.TemporaryDirectory
+        swapped = False
+
+        def swap_before_workspace(*args, **kwargs):
+            nonlocal swapped
+            if not swapped:
+                ancestor.rename(held_ancestor)
+                ancestor.symlink_to(self.authority.feed, target_is_directory=True)
+                swapped = True
+            return original_temporary_directory(*args, **kwargs)
+
+        expected = mail_update_feed.ExpectedRelease(
+            self.authority.core, self.authority.source, 2, 30, self.archive_sha256, None,
+        )
+        with patch.object(mail_update_feed.tempfile, "TemporaryDirectory", swap_before_workspace):
+            with self.assertRaisesRegex(mail_update_feed.ReleaseError, "output directory moved during export"):
+                mail_update_feed.prepare_feed(
+                    self.authority.bootstrap, self.authority.feed, output_parent / "feed.zip", expected,
+                )
+        self.assertTrue(swapped)
+        self.assertEqual(list(replacement.iterdir()), [])
+        self.assertEqual(list((held_ancestor / "export").iterdir()), [])
+        self.assertEqual({path.relative_to(self.authority.feed): path.read_bytes()
+                          for path in self.authority.feed.rglob("*") if path.is_file()}, original_feed)
