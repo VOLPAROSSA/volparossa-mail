@@ -1,21 +1,22 @@
 # Install Mail with the shared Core on Debian 13
 
-The Debian 13 amd64 development bundle contains Mail, its private Thunderbird
-and Node runtimes, the shared Core packages and the installer. Get the
-`mail-app-candidate-*` artifact and its checksum through the authenticated
-development channel. Open the artifact and run these commands from the directory
-containing the installer archive and its checksum.
-[Tested Mail and Cloud installer artifacts](https://github.com/VOLPAROSSA/volparossa/actions/runs/47206277579/attempts/1)
+The Debian 13 amd64 release runs on 64-bit Intel and AMD computers. It contains
+Mail, its private Thunderbird and Node runtimes, and the shared Core packages.
+Download the archive and checksum from the public GitHub release. Open a terminal
+in the download folder.
+
+[Mail download](https://github.com/VOLPAROSSA/volparossa-mail/releases/download/v0.1.8-5/volparossa-mail-debian13-amd64.tar.gz)
+· [SHA-256 checksum](https://github.com/VOLPAROSSA/volparossa-mail/releases/download/v0.1.8-5/volparossa-mail-debian13-amd64.tar.gz.sha256)
+· [Release notes](https://github.com/VOLPAROSSA/volparossa-mail/releases/tag/v0.1.8-5)
 
 ```sh
-sha256sum --check volparossa-mail-debian13-amd64.tar.gz.sha256
+sha256sum --check --strict volparossa-mail-debian13-amd64.tar.gz.sha256
 tar -xzf volparossa-mail-debian13-amd64.tar.gz
-./installer/install
 ./installer/install --install
 ```
 
-The first installer command previews the APT transaction. Installation requests
-administrator authorization. It reuses a compatible Core, installs Core and its
+To preview the transaction, run `./installer/install` without `--install`.
+Installation requests administrator authorization. It reuses a compatible Core, installs Core and its
 matching DNS worker when absent, and refuses an incompatible installation. APT
 uses the system's configured Debian sources for ordinary dependencies.
 Run `./installer/volparossa-app-install --check-core` for the compatibility
@@ -29,9 +30,10 @@ verified archive. Run `./installer/install --upgrade` to preview and
 preferences, address book and owner identity.
 [Upgrade transcript](https://github.com/VOLPAROSSA/volparossa/actions/runs/47206277579/attempts/1)
 
-Open **VOLPAROSSA Mail** from the app menu. It creates its private default profile
-and opens the Thunderbird email account form. Core operator permissions and
-network participation require explicit setup.
+Open **VOLPAROSSA Mail** from the app menu. Add your email address in Thunderbird's
+account form to use your existing mail service. Mail stores its private default
+profile in `~/.local/share/volparossa-mail/profile`. Core operator permissions
+and network participation are only needed for paired delivery.
 [Native first-launch test](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/47150026737/attempts/1)
 · [SMTP and IMAP test of the packaged Thunderbird](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/47183138969/attempts/1)
 

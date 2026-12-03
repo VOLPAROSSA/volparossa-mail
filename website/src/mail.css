@@ -190,3 +190,7 @@
   .mail-brain-bottom .mail-steps h3 { font-size: 1.5cqw; }
   .mail-brain-bottom .mail-steps p, .mail-brain-bottom .mail-sharing-boundary p { font-size: .94cqw; }
 }
+
+.mail-install .mail-steps {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+}
