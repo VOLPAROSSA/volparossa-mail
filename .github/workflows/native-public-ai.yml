@@ -3,8 +3,8 @@ name: Native Thunderbird public AI add-on
 on:
   workflow_dispatch:
     inputs:
-      paired_visual_only:
-        description: Compare synthetic paired-draft reviews in native Thunderbird
+      paired_upgrade_only:
+        description: Upgrade and roll back the exact paired Mail packages in native Thunderbird
         type: boolean
         default: false
   workflow_call:
@@ -35,7 +35,7 @@ concurrency:
 
 jobs:
   native-public-ai:
-    if: github.event_name != 'workflow_dispatch' || !inputs.paired_visual_only
+    if: github.event_name != 'workflow_dispatch' || !inputs.paired_upgrade_only
     runs-on: ubuntu-22.04
     timeout-minutes: 12
     steps:
@@ -97,8 +97,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  paired-draft-visual:
-    if: github.event_name == 'workflow_dispatch' && inputs.paired_visual_only
+  paired-draft-upgrade:
+    if: github.event_name == 'workflow_dispatch' && inputs.paired_upgrade_only
     runs-on: ubuntu-22.04
     timeout-minutes: 12
     steps:
@@ -132,19 +132,22 @@ jobs:
             | tee packages.sha256 | sha256sum --check
           tar -xzf before.tar.gz -C before
           tar -xzf after.tar.gz -C after
-      - name: Capture the five draft cases in native Thunderbird
+      - name: Reopen the same saved draft after upgrading and rolling back
         run: |
           sudo unshare --net -- sh -eu -c 'ip link set dev lo up; exec setpriv "$@"' sh \
             --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
-            "$(command -v python3)" -B tests/thunderbird_peer_draft_visual.py \
+            "$(command -v python3)" -B tests/thunderbird_peer_draft_upgrade.py \
             --archive build/paired-visual/thunderbird.tar.xz --before build/paired-visual/before \
-            --after build/paired-visual/after --node "$(command -v node)" --output build/paired-visual/captures
+            --after build/paired-visual/after --node "$(command -v node)" > build/paired-visual/upgrade.json
+          jq -e 'select(all([.passed, .same_profile_and_draft, .paired_registration_restored,
+                    .state_bytes_preserved, .existing_selection_recognized, .unrelated_registration_preserved,
+                    .native_node_binding_preserved, .profile_removed][]; . == true))' build/paired-visual/upgrade.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: paired-draft-visual-${{ github.run_id }}
+          name: paired-draft-upgrade-${{ github.run_id }}
           path: |
             build/paired-visual/packages.sha256
-            build/paired-visual/captures/
+            build/paired-visual/upgrade.json
           if-no-files-found: warn
           retention-days: 14
