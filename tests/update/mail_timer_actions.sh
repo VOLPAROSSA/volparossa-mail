@@ -78,10 +78,10 @@ sudo loginctl enable-linger "$account"
 sudo systemctl start "user@$uid.service"
 stage=user_bus_wait
 for ((attempt=0; attempt<100; attempt++)); do
-  if [[ -S /run/user/$uid/bus ]]; then break; fi
+  if sudo test -S "/run/user/$uid/bus"; then break; fi
   sleep 0.1
 done
-[[ -S /run/user/$uid/bus ]]
+owner test -S "/run/user/$uid/bus"
 stage=unit_verification
 printf '[Timer]\nOnCalendar=\nOnActiveSec=1s\nRandomizedDelaySec=0\nAccuracySec=1ms\nPersistent=false\n' |
   owner tee "$owner_home/.config/systemd/user/volparossa-mail-update.timer.d/trial.conf" >/dev/null
