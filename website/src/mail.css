@@ -194,3 +194,7 @@
 .mail-install .mail-steps {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
 }
+
+.mail-install-option {
+  white-space: nowrap;
+}
