@@ -5,7 +5,7 @@ and Node runtimes, the shared Core packages and the installer. Get the
 `mail-app-candidate-*` artifact and its checksum through the authenticated
 development channel. Open the artifact and run these commands from the directory
 containing the installer archive and its checksum.
-[Tested Mail and Cloud installer artifacts](https://github.com/VOLPAROSSA/volparossa/actions/runs/47172819652/attempts/1)
+[Tested Mail and Cloud installer artifacts](https://github.com/VOLPAROSSA/volparossa/actions/runs/47181969092/attempts/1)
 
 ```sh
 sha256sum --check volparossa-mail-debian13-amd64.tar.gz.sha256
@@ -22,6 +22,13 @@ Run `./installer/volparossa-app-install --check-core` for the compatibility
 report. If it reports `unmanaged_core_installation`, resolve the existing
 manual installation before proceeding. The installer preserves its files.
 
+For an existing Debian Mail installation, close Thunderbird and use the newer
+verified archive. Run `./installer/install --upgrade` to preview and
+`./installer/install --upgrade --install` to apply the update. The upgrade from
+0.1.7-3 to 0.1.7-4 preserved both installed Core packages, the enrolled profile,
+preferences, address book and owner identity.
+[Upgrade transcript](https://github.com/VOLPAROSSA/volparossa/actions/runs/47181969092/attempts/1)
+
 Open **VOLPAROSSA Mail** from the app menu. It creates its private default profile
 and opens the Thunderbird email account form. Core operator permissions and
 network participation require explicit setup.
@@ -33,7 +40,7 @@ network participation require explicit setup.
 Run the setup command from the account that runs Thunderbird.
 
 ```sh
-python3 -I -B /usr/lib/volparossa-mail/app/scripts/mail_core_setup.py status
+volparossa-mail --paired core status
 ```
 
 The command checks the installed Core and DNS worker packages, their matching
@@ -51,7 +58,7 @@ and passphrase file. Both files and their containing directories must be
 private to the Thunderbird account.
 
 ```sh
-python3 -I -B /usr/lib/volparossa-mail/app/scripts/mail_core_setup.py attach \
+volparossa-mail --paired core attach \
   --config "$MAIL_PRIVATE_DIRECTORY/core.json" \
   --identity "$MAIL_PRIVATE_DIRECTORY/identity.key" \
   --passphrase-file "$MAIL_PRIVATE_DIRECTORY/passphrase"
@@ -61,6 +68,20 @@ Use the resulting `core.json` with the contact pairing command's
 `--core-config` option. An identical retry reuses that config. An existing
 different config requires choosing a new destination. Identity unlocking and
 recipient authorization are checked during the ordinary contact pairing flow.
-First-time Core initialization is an operator step. From a source checkout, use
-`python3 -B scripts/mail_core_setup.py` with the same arguments.
+First-time Core initialization is an operator step.
 [Core installation and setup](https://github.com/VOLPAROSSA/volparossa/blob/main/packaging/README.md)
+
+After opening the desktop profile once, use the packaged commands for Signal
+profile creation, contact management and pickup. They run with the packaged Node
+runtime and the same address book as the Thunderbird add-on.
+
+```sh
+volparossa-mail --paired signal init --profile "$SIGNAL_PROFILE" --bundle "$PUBLIC_BUNDLE"
+volparossa-mail --paired contacts list
+```
+
+Use the arguments from [contact pairing](../integration/signal-mail/README.md#send-a-draft-to-its-explicitly-paired-email-address)
+with `volparossa-mail --paired contacts pair`. For [owner mailbox pickup](../integration/peer-mail/README.md#pick-up-mail-for-one-paired-contact),
+use those arguments with `volparossa-mail --paired receive`, including `--watch`
+if you want it to keep checking. For a different Thunderbird profile, put
+`--profile "$THUNDERBIRD_PROFILE"` before `--paired`.

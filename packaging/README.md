@@ -23,12 +23,12 @@ python3 -B packaging/mail_debian.py --build \
   --thunderbird-archive "$INPUT/thunderbird.tar.xz" \
   --node-archive "$INPUT/node.tar.xz" \
   --npm-archives "$INPUT/npm" \
-  --output "$OUTPUT/volparossa-mail_0.1.7-3_amd64.deb" \
+  --output "$OUTPUT/volparossa-mail_0.1.7-4_amd64.deb" \
   --source-date-epoch "$SOURCE_DATE_EPOCH"
 ```
 
-The source XPI determines the application version. Debian revision `3`
-includes the desktop entry and default profile. The established paired archive retains its
+The source XPI determines the application version. Debian revision `4`
+adds the paired commands to the desktop launcher. The established paired archive retains its
 original member inventory. The separate setup scripts are added during outer
 Debian packaging.
 
@@ -74,10 +74,9 @@ the selected profile, the installed XPI bytes, the packaged native host registra
 and the rendered name and email address fields.
 
 The private runtime operates beside an existing Thunderbird installation.
-Shared-Core setup is available at
-`/usr/lib/volparossa-mail/app/scripts/mail_core_setup.py`.
-Native registration can select the packaged Node executable at
-`/usr/lib/volparossa-mail/runtime/node/bin/node`.
+Use `volparossa-mail --paired core`, `--paired signal`, `--paired contacts`
+and `--paired receive` for the packaged equivalents of the source commands.
+The [installation guide](../docs/shared-core-linux.md) gives the owner workflow.
 
 The desktop check uses a synthetic owner and a fresh profile. Account setup,
 live shared-Core attachment and distribution each require separate evidence.

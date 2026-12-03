@@ -13,6 +13,7 @@ on:
       - 'scripts/thunderbird_owner_inbox.py'
       - 'tests/debian_first_launch_gui.py'
       - 'tests/debian_mail_roundtrip.py'
+      - 'tests/standalone-mail-installer-pin.json'
       - 'tests/standalone-mail-stalwart-pin.json'
       - 'tests/thunderbird_composed_draft.py'
 
@@ -47,9 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           core=build/core-source/tests/packaging
-          jq -e '[.[] | select(.files["volparossa-mail-debian13-amd64.tar.gz"].output == "mail.tar.gz")]
-                 | select(length == 1)' "$core/shared-storage-app-pins.json" > "$RUNNER_TEMP/mail-pin.json"
-          python3 -B "$core/original-actions-artifacts.py" "$RUNNER_TEMP/mail-pin.json" "$RUNNER_TEMP/mail-input"
+          python3 -B "$core/original-actions-artifacts.py" tests/standalone-mail-installer-pin.json "$RUNNER_TEMP/mail-input"
           python3 -B "$core/original-actions-artifacts.py" tests/standalone-mail-stalwart-pin.json "$RUNNER_TEMP/stalwart-input"
           tar -xOzf "$RUNNER_TEMP/stalwart-input/stalwart-runtime.tar.gz" bin/stalwart > "$RUNNER_TEMP/stalwart"
           printf '%s  %s\n' 92b0f16123cf08e603fd677bbff5fe15708585c764cbbab4a9bea6e7ec12bb24 "$RUNNER_TEMP/stalwart" | sha256sum --check
@@ -66,7 +65,7 @@ jobs:
               && /tmp/mail-input/installer/volparossa-app-install --check-core | grep -F '"state":"missing"' \
               && printf 'y\n' | /tmp/mail-input/installer/install --install \
               && /tmp/mail-input/installer/volparossa-app-install --check-core | grep -F '"state":"compatible"' \
-              && dpkg-query -W -f='${Status} ${Version}\n' volparossa-mail | grep -Fx 'install ok installed 0.1.7-3' \
+              && dpkg-query -W -f='${Status} ${Version}\n' volparossa-mail | grep -Fx 'install ok installed 0.1.7-4' \
               && dpkg-query -W -f='${Status} ${Version}\n' volparossa volparossa-private-dns-worker | grep -Fxc 'install ok installed 0.1.0-1' | grep -Fx 2 \
               && useradd --create-home --uid 10001 --user-group mail-owner \
               && rm -r /tmp/mail-input /var/lib/apt/lists
