@@ -5,9 +5,11 @@ from contextlib import contextmanager
 import ctypes
 import fcntl
 import hashlib
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
@@ -32,12 +34,28 @@ MAX_SIGNAL_MODULE_BYTES = 128 * 1024 * 1024
 MAX_RECORD_BYTES = 4096
 
 
+def refuse_symlink_only_profile_lock(link: Path) -> None:
+    try:
+        info = link.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1:
+        match = re.fullmatch(r"([0-9.]{7,15}):\+[1-9][0-9]{0,9}", os.readlink(link))
+        if match is not None:
+            try:
+                IPv4Address(match[1])
+            except ValueError:
+                pass
+            else:
+                return
+    raise ValueError("the managed Thunderbird profile has an existing lock")
+
+
 @contextmanager
 def idle_profile(profile: Path):
     owner_directory(profile)
-    if os.path.lexists(profile / "lock"):
-        raise ValueError("the managed Thunderbird profile has an existing lock")
-    fd = os.open(profile / ".parentlock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    lock = profile / ".parentlock"
+    fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
@@ -45,10 +63,11 @@ def idle_profile(profile: Path):
             raise ValueError("invalid managed Thunderbird profile lock")
         try:
             fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
+        except (BlockingIOError, PermissionError) as exc:
             raise ValueError("the managed Thunderbird profile is still open") from exc
-        if os.path.lexists(profile / "lock"):
-            raise ValueError("the managed Thunderbird profile has an existing lock")
+        if not os.path.samestat(info, lock.lstat()):
+            raise ValueError("the managed Thunderbird profile lock was replaced")
+        refuse_symlink_only_profile_lock(profile / "lock")
         yield
     finally:
         os.close(fd)

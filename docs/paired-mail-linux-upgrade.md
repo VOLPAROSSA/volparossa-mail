@@ -158,7 +158,8 @@ configure `ExtensionSettings` for `volparossa-peer-draft@volparossa.local`
 with `installation_mode` set to `normal_installed`, `updates_disabled`
 set to `true`, and `install_url` set to the absolute `file:` URL for
 `current/package/volparossa-peer-draft.xpi`. Use a single managed profile
-with this native host registration. Close Thunderbird and stop any other
+on a local filesystem with POSIX locks, with this native host registration.
+Close Thunderbird and stop any other
 paired send or pickup using the managed package before selecting an update.
 [Thunderbird policy reference](https://thunderbird.github.io/policy-templates/policies/release/#extensionsettings-extension-management)
 
@@ -170,8 +171,10 @@ python -I -B scripts/mail_managed_install.py --root "$MANAGED_MAIL" \
 ```
 
 Use the staging command above with `--managed-root "$MANAGED_MAIL"`.
-The command uses the recorded profile and policy. To enroll an already managed-capable
-initial package, use the same signed release to record its verified
+The command uses the recorded profile and policy. After acquiring Thunderbird's
+POSIX lock it accepts the `+PID` companion link Mozilla defines for that lock.
+A symlink-only lock or an unrecognized lock still stops selection. To enroll an
+already managed-capable initial package, use the same signed release to record its verified
 bytes before opening Thunderbird. The updater locks the profile, verifies
 the release and shared runtime, and requires the signed target to enroll
 `managed_protocol` version `1`. It atomically exchanges the package

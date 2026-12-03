@@ -123,12 +123,34 @@ with open(sys.argv[1], "w") as lock:
                 with self.assertRaisesRegex(ValueError, "another profile or policy"):
                     managed.enroll(self.fixture.root, other, self.fixture.policy)
                 self.assertFalse((other / ".parentlock").exists())
+                (self.fixture.profile / "lock").symlink_to(f"127.0.0.1:+{process.pid}")
                 with self.assertRaisesRegex(ValueError, "profile is still open"):
                     self.fixture.activate()
             finally:
                 process.communicate(input=b"x", timeout=5)
         self.assertEqual((self.fixture.current / installer.XPI_NAME).read_bytes(), self.fixture.before)
         self.assertFalse((self.fixture.current.parent / managed.RECORD).exists())
+
+    def test_selects_with_the_stale_posix_companion_link(self):
+        link = self.fixture.profile / "lock"
+        link.symlink_to("127.0.0.1:+123")
+        self.fixture.activate()
+        self.assertEqual((self.fixture.current / installer.XPI_NAME).read_bytes(), self.fixture.after)
+        self.assertEqual(link.readlink(), Path("127.0.0.1:+123"))
+
+    def test_preserves_legacy_and_unknown_profile_locks(self):
+        lock = self.fixture.profile / "lock"
+        for target in ("127.0.0.1:123", "unknown:+123"):
+            with self.subTest(target=target):
+                lock.symlink_to(target)
+                with self.assertRaisesRegex(ValueError, "profile has an existing lock"):
+                    self.fixture.activate()
+                self.assertEqual(lock.readlink(), Path(target))
+                lock.unlink()
+        lock.write_text("unknown lock file")
+        with self.assertRaisesRegex(ValueError, "profile has an existing lock"):
+            self.fixture.activate()
+        self.assertEqual((self.fixture.current / installer.XPI_NAME).read_bytes(), self.fixture.before)
 
     def test_select_requires_the_explicit_signed_protocol(self):
         del self.fixture.release["managed_protocol"]
