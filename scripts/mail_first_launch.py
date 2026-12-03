@@ -26,6 +26,12 @@ from peer_draft_install import (
 PREFERENCE: Final = b'user_pref("toolkit.policies.perUserDir", true);\n'
 RECORD: Final = "enrollment.json"
 LIMIT: Final = 16384
+PAIRED_COMMANDS: Final = {
+    "core": "scripts/mail_core_setup.py",
+    "signal": "integration/signal-mail/cli.mjs",
+    "contacts": "integration/peer-mail/contacts.py",
+    "receive": "integration/peer-mail/accept.py",
+}
 
 
 class FirstLaunchError(ValueError):
@@ -70,7 +76,7 @@ class FirstLaunch:
         return json.dumps({"policies": {"ExtensionSettings": {ADDON_ID: settings}}}, sort_keys=True).encode("ascii")
 
 
-def default_profile() -> Path:
+def default_profile(*, create: bool = True) -> Path:
     home = Path.home()
     if not home.is_absolute() or home.resolve(strict=True) != home:
         raise FirstLaunchError("home_directory_unsafe")
@@ -78,11 +84,13 @@ def default_profile() -> Path:
     directory = home
     for name in (".local", "share"):
         directory /= name
-        directory.mkdir(mode=0o700, exist_ok=True)
+        if create:
+            directory.mkdir(mode=0o700, exist_ok=True)
         owner_directory(directory)
     for name in ("volparossa-mail", "profile"):
         directory /= name
-        directory.mkdir(mode=0o700, exist_ok=True)
+        if create:
+            directory.mkdir(mode=0o700, exist_ok=True)
         owner_directory(directory, private=True)
     return directory
 
@@ -225,18 +233,47 @@ def prepare(selection: FirstLaunch) -> None:
         write_record(record, enrollment_record(selection, "prepared"), replace=True)
 
 
+def run_paired(selection: FirstLaunch, command: str, arguments: list[str]) -> None:
+    private_parent(selection.state)
+    if not existing(selection.state / RECORD, enrollment_record(selection, "prepared")):
+        raise FirstLaunchError("prepare_mail_profile_first")
+    for name in ("home", "config", "cache", "data"):
+        private_parent(selection.state / name)
+    script = selection.application / PAIRED_COMMANDS[command]
+    package_file(script, 256 * 1024)
+    package_file(selection.node, 256 * 1024**2, executable=True)
+    environment = selection.environment()
+    environment["PATH"] = f"{selection.node.parent}:/usr/bin:/bin"
+    environment.pop("NODE_OPTIONS", None)
+    environment.pop("NODE_PATH", None)
+    if command == "signal":
+        executable, flags = selection.node, ["--no-warnings"]
+    else:
+        executable, flags = Path(sys.executable), ["-I", "-B"]
+    os.execve(executable, [str(executable), *flags, str(script), *arguments], environment)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Prepare and open the package-owned Mail profile")
     parser.add_argument("--profile", type=Path,
                         help="Use an explicit owner-private profile instead of the default profile")
-    parser.add_argument("--prepare-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--prepare-only", action="store_true")
+    mode.add_argument("--paired", nargs=argparse.REMAINDER, metavar="COMMAND",
+                      help="Run core, signal, contacts or receive in this prepared Mail profile")
     args = parser.parse_args()
     if sys.platform != "linux" or os.getuid() == 0 or os.getuid() != os.geteuid():
         parser.error("run Mail from an ordinary Linux desktop account")
+    if args.paired is not None and (not args.paired or args.paired[0] not in PAIRED_COMMANDS):
+        parser.error("--paired requires core, signal, contacts or receive")
     os.umask(0o077)
     try:
-        profile = args.profile if args.profile is not None else default_profile()
+        profile = args.profile if args.profile is not None else default_profile(create=args.paired is None)
         selection = plan(profile, ROOT, Path("/run/user") / str(os.getuid()))
+        if args.paired is not None:
+            command, *arguments = args.paired
+            run_paired(selection, command, arguments)
+            return 0
         prepare(selection)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, "Mail first launch refused: " + str(error) + "\n")

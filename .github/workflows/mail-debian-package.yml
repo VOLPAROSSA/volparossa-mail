@@ -105,7 +105,8 @@ jobs:
           test "$(dpkg-deb --field build/debian-output/first.deb Architecture)" = amd64
           dpkg-deb --field build/debian-output/first.deb Depends | grep -F 'volparossa-core-apps (= 1)'
           version=$(dpkg-deb --field build/debian-output/first.deb Version)
-          test "$version" = "$(jq -er .version extensions/volparossa-peer-draft/manifest.json)-3"
+          revision=$(python3 -B packaging/mail_debian.py | jq -er .debian_revision)
+          test "$version" = "$(jq -er .version extensions/volparossa-peer-draft/manifest.json)-$revision"
           target="volparossa-mail_${version}_amd64.deb"
           mv build/debian-output/first.deb "build/debian-output/$target"
           (cd build/debian-output && sha256sum "$target" > "$target.sha256")
@@ -184,7 +185,7 @@ jobs:
               debian_13_runtime:true, node_version:"24.19.0", thunderbird_version:"157.0",
               signal_import:true, explicit_profile_required:false, maintainer_scripts:false,
               copyright_retained:true,
-              core_connection_verified:false, native_first_launch_verified:true}' \
+              core_connection_verified:false, native_first_launch_verified:true, paired_profile_tools_verified:true}' \
             > build/debian-output/package-proof.json
       - name: Preserve the candidate and runtime receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

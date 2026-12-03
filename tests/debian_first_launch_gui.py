@@ -16,6 +16,7 @@ from thunderbird_import_ui import Display, wait_for
 
 PACKAGE = Path("/usr/lib/volparossa-mail")
 DESKTOP_ENTRY = "/usr/share/applications/org.volparossa.Mail.desktop"
+LAUNCHER = "/usr/bin/volparossa-mail"
 ADDON = "volparossa-peer-draft@volparossa.local"
 HOST = "org.volparossa.peer_mail"
 XPI = PACKAGE / "app/volparossa-peer-draft.xpi"
@@ -83,6 +84,44 @@ def capture_account_setup(screenshot: Path) -> None:
     print("The rendered account form shows the full name and email address fields.", flush=True)
 
 
+def exercise_pairing_tools(profile: Path) -> None:
+    def book(config: Path, address: str) -> Path:
+        path = config / "volparossa/mail/address-book.json"
+        path.parent.mkdir(mode=0o700, parents=True)
+        path.write_text(json.dumps({"version": 1, "address": address, "contacts": []}))
+        return path
+
+    ambient = Path.home() / ".config"
+    ordinary = book(ambient, "ordinary@example.test")
+    original = ordinary.read_bytes()
+    environment = dict(os.environ, XDG_CONFIG_HOME=str(ambient))
+    with tempfile.TemporaryDirectory() as work:
+        alternate = Path(work) / "alternate"
+        alternate.mkdir(mode=0o700)
+        refused = subprocess.run([LAUNCHER, "--profile", alternate, "--paired", "contacts", "list"],
+                                 capture_output=True, timeout=15, env=environment)
+        assert refused.returncode != 0 and not any(alternate.iterdir())
+        subprocess.run([LAUNCHER, "--profile", alternate, "--prepare-only"],
+                       check=True, capture_output=True, timeout=20, env=environment)
+        for selected, address in ((profile, "default@example.test"), (alternate, "alternate@example.test")):
+            enrollment, = selected.parent.glob(".volparossa-mail-*")
+            book(enrollment / "config", address)
+            options = [] if selected == profile else ["--profile", str(selected)]
+            listing = subprocess.check_output([LAUNCHER, *options, "--paired", "contacts", "list"],
+                                              timeout=15, env=environment)
+            assert json.loads(listing) == {"address": address, "contacts": []}
+        bundle = Path(work) / "owner.bundle"
+        signal_profile = Path(work) / "signal"
+        signal_profile.mkdir(mode=0o700)
+        init = subprocess.check_output(
+            [LAUNCHER, "--paired", "signal", "init", "--profile", signal_profile, "--bundle", bundle],
+            timeout=30, env=environment,
+        )
+        assert json.loads(init)["bundle_sha256"] == hashlib.sha256(bundle.read_bytes()).hexdigest()
+    assert ordinary.read_bytes() == original
+    print("Paired tools share the selected desktop address book and private Signal runtime.", flush=True)
+
+
 def exercise(profile: Path) -> None:
     with zipfile.ZipFile(XPI) as archive:
         manifest = json.loads(archive.read("manifest.json"))
@@ -112,6 +151,7 @@ def exercise(profile: Path) -> None:
                   f"{hashlib.sha256(installed.read_bytes()).hexdigest()}.", flush=True)
             verify_registration(profile)
             capture_account_setup(Path("/evidence/first-launch.png"))
+            exercise_pairing_tools(profile)
         except (AssertionError, OSError, RuntimeError, subprocess.SubprocessError):
             log_end = errors.seek(0, os.SEEK_END)
             errors.seek(max(0, log_end - 4096))
