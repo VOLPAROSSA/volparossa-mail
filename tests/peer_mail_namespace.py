@@ -13,21 +13,15 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from smoke_thunderbird_stalwart import stage_thunderbird
 
 
-def run(args):
-    draft = args.draft or args.compose
-    runtime = args.bundle_root.resolve(strict=True) if args.bundle_root else ROOT
-    node, stalwart, core = (p.resolve(strict=True) for p in (args.node, args.stalwart, args.core_dir))
-    assert os.geteuid() != 0 and node.is_file() and stalwart.is_file() and (core / "volparossa").is_file()
+def delivery_mounts(args, tmp):
+    stalwart, core = (p.resolve(strict=True) for p in (args.stalwart, args.core_dir))
+    assert stalwart.is_file() and (core / "volparossa").is_file()
     assert (core / "mailbox-provider-pair").is_file()
+    store = tmp / "owner"
+    store.mkdir(mode=0o700)
     # The shim loses one approved test response after the genuine owner server committed it.
-    with tempfile.TemporaryDirectory() as temp:
-        tmp = Path(temp)
-        pins = json.loads((ROOT / "third_party/thunderbird-extension-smoke.json").read_bytes())["runtime_inputs"]
-        stage_thunderbird(args.thunderbird_archive.resolve(strict=True), tmp, pins)
-        store = tmp / "owner"
-        store.mkdir(mode=0o700)
-        shim = tmp / "lost-import.mjs"
-        shim.write_text("""const native = globalThis.fetch;
+    shim = tmp / "lost-import.mjs"
+    shim.write_text("""const native = globalThis.fetch;
 globalThis.fetch = async (url, options) => {
   const response = await native(url, options);
   if (typeof options.body === "string" && JSON.parse(options.body).methodCalls?.[0]?.[0] === "Email/import") {
@@ -38,6 +32,25 @@ globalThis.fetch = async (url, options) => {
   return response;
 };
 """)
+    mounts = (
+        (ROOT / "packaging/systemd/store.json", "/usr/local/libexec/volparossa-mail/store.json"),
+        (ROOT / "packaging/systemd/initialize-owner.py", "/usr/local/libexec/volparossa-mail/initialize-owner.py"),
+        (core / "volparossa", "/trial/bin/volparossa"),
+        (core / "mailbox-provider-pair", "/trial/bin/mailbox-provider-pair"),
+        (stalwart, "/usr/local/libexec/volparossa-mail/stalwart"), (shim, "/trial/lost-import.mjs"),
+    )
+    return mounts, store
+
+
+def run(args):
+    draft = args.draft or args.compose or args.compose_review
+    runtime = args.bundle_root.resolve(strict=True) if args.bundle_root else ROOT
+    node = args.node.resolve(strict=True)
+    assert os.geteuid() != 0 and node.is_file()
+    with tempfile.TemporaryDirectory() as temp:
+        tmp = Path(temp)
+        pins = json.loads((ROOT / "third_party/thunderbird-extension-smoke.json").read_bytes())["runtime_inputs"]
+        stage_thunderbird(args.thunderbird_archive.resolve(strict=True), tmp, pins)
         cmd = ["bwrap", "--die-with-parent", "--unshare-all", "--cap-drop", "ALL",
                "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc", "--proc", "/proc",
                "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/run", "--tmpfs", "/usr/local"]
@@ -50,13 +63,12 @@ globalThis.fetch = async (url, options) => {
             (ROOT / "tests", "/mail/tests"),
             (ROOT / "scripts", "/mail/scripts"),
             (runtime / "scripts/peer_draft_install.py", "/mail/scripts/peer_draft_install.py"),
-            (ROOT / "packaging/systemd/store.json", "/usr/local/libexec/volparossa-mail/store.json"),
-            (ROOT / "packaging/systemd/initialize-owner.py", "/usr/local/libexec/volparossa-mail/initialize-owner.py"),
             (tmp / "thunderbird", "/opt/thunderbird"), (args.xvfb.resolve(strict=True), "/opt/Xvfb"),
-            (node, "/trial/bin/node"), (core / "volparossa", "/trial/bin/volparossa"),
-            (core / "mailbox-provider-pair", "/trial/bin/mailbox-provider-pair"),
-            (stalwart, "/usr/local/libexec/volparossa-mail/stalwart"), (shim, "/trial/lost-import.mjs"),
+            (node, "/trial/bin/node"),
         ))
+        if not args.compose_review:
+            servers, store = delivery_mounts(args, tmp)
+            mounts.extend(servers)
         if draft:
             xpi = runtime / "volparossa-peer-draft.xpi"
             if not args.bundle_root:
@@ -67,14 +79,22 @@ globalThis.fetch = async (url, options) => {
         guest = "thunderbird_peer_draft_guest.py" if draft else "peer_mail_guest.py"
         for source, dest in mounts:
             cmd.extend(("--ro-bind", str(source), dest))
-        cmd.extend(("--bind", str(store), "/var/lib/volparossa-mail", "--clearenv",
-                    "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
+        if not args.compose_review:
+            cmd.extend(("--bind", str(store), "/var/lib/volparossa-mail"))
+        cmd.extend(("--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
                     "--", "/usr/bin/python3", "-B", "/mail/tests/" + guest))
-        if args.compose:
+        if args.compose_review:
+            cmd.append("--compose-review")
+        elif args.compose:
             cmd.append("--compose")
-        result = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, timeout=360 if args.compose else 300,
+        timeout = 100 if args.compose_review else 360 if args.compose else 300
+        result = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, timeout=timeout,
                                 preexec_fn=lambda: os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2]))
         receipt = json.loads(result.stdout)
+        if args.compose_review:
+            assert all(receipt[key] is True for key in
+                       ("saved_local_review", "returned_to_main_review", "unpaired_send_disabled"))
+            return receipt
         if draft:
             assert receipt["native_toolbar_and_send_clicked"] and receipt["fetched_messages"] == 1
             assert receipt["edited_and_saved_in_composer"] is args.compose
@@ -96,7 +116,13 @@ if __name__ == "__main__":
     kind = parser.add_mutually_exclusive_group()
     kind.add_argument("--compose", action="store_true", help="edit and save a new native Thunderbird draft before sending")
     kind.add_argument("--draft", action="store_true", help="select and send a local draft in native Thunderbird")
+    kind.add_argument("--compose-review", action="store_true", help="check the native compose and saved draft reviews")
     parser.add_argument("--bundle-root", type=Path, help="unpacked Linux bundle with locked npm dependencies")
-    for name in ("node", "stalwart", "core-dir", "thunderbird-archive", "xvfb"):
+    for name in ("node", "thunderbird-archive", "xvfb"):
         parser.add_argument("--" + name, required=True, type=Path)
-    print(json.dumps(run(parser.parse_args()), sort_keys=True))
+    parser.add_argument("--stalwart", type=Path)
+    parser.add_argument("--core-dir", type=Path)
+    args = parser.parse_args()
+    if not args.compose_review and (args.stalwart is None or args.core_dir is None):
+        parser.error("--stalwart and --core-dir are required for delivery trials")
+    print(json.dumps(run(args), sort_keys=True))
