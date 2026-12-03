@@ -2,12 +2,15 @@
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 
 from securesystemslib.signer import CryptoSigner
 from tuf.api import exceptions
@@ -15,7 +18,7 @@ from tuf.api.metadata import MetaFile, Metadata, Root, Snapshot, TargetFile, Tar
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-from mail_update import ReleaseError, TARGET, stage_update
+from mail_update import MAX_FEED_BYTES, PEER_FEED_NAME, PEER_FEED_TYPE, PeerFeed, ReleaseError, TARGET, stage_update
 
 CORE = "a" * 40
 SOURCE = "b" * 40
@@ -65,6 +68,70 @@ class MailUpdate(unittest.TestCase):
 
     def stage(self):
         return stage_update(self.bootstrap, self.feed, self.state, CORE, 1)
+
+    def zip_feed(self, extra=None):
+        memory = io.BytesIO()
+        with zipfile.ZipFile(memory, "w") as archive:
+            for entry in sorted(self.feed.glob("*/*")):
+                archive.write(entry, entry.relative_to(self.feed).as_posix())
+            if extra is not None:
+                archive.writestr(extra, b"unexpected")
+        return memory.getvalue()
+
+    def stage_peer(self, payload, *, sha=None):
+        peer = PeerFeed(self.root / "volparossa", self.root / "agent.sock",
+                        self.root / "peer-cache", "c" * 64, 4)
+
+        def core_receipt(command, **options):
+            output = command[-1]
+            self.assertEqual(command, [
+                peer.core, "--control-socket", peer.control, "content", "fetch-name",
+                "--publisher-key", peer.publisher, "--name", PEER_FEED_NAME,
+                "--min-revision", "4", "--cache", peer.cache,
+                "--expected-content-type", PEER_FEED_TYPE, "--max-object-bytes", str(MAX_FEED_BYTES),
+                "--quota-bytes", str(MAX_FEED_BYTES), "--local-output", output,
+            ])
+            self.assertTrue(options["check"])
+            output.write_bytes(payload)
+            output.chmod(0o600)
+            report = dict(operation="named_content_download", publisher_key=peer.publisher, name=PEER_FEED_NAME,
+                          local_delivery=True, local_output=str(output), origin_authenticated=False,
+                          origin_body_bytes=0, revision=4, bytes=len(payload),
+                          sha256=sha or hashlib.sha256(payload).hexdigest())
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(report).encode())
+
+        with patch("mail_update.subprocess.run", side_effect=core_receipt) as invoked:
+            result = stage_update(self.bootstrap, peer, self.state, CORE, 1)
+            invoked.assert_called_once()
+            return result
+
+    def test_core_received_archive_stages_only_the_tuf_authorized_package(self):
+        package = b"package signed by the Mail release authority"
+        self.publish(1, 1, package)
+        staged = self.stage_peer(self.zip_feed())
+        self.assertEqual((self.state / (staged["sha256"] + ".tar.gz")).read_bytes(), package)
+        self.assertEqual(list(self.state.glob("**/feed.zip")), [])
+
+    def test_core_receipt_does_not_authorize_another_tuf_signer(self):
+        self.publish(1, 1, b"wrong Mail signer", target_signer=CryptoSigner.generate_ed25519())
+        with self.assertRaises(exceptions.UnsignedMetadataError):
+            self.stage_peer(self.zip_feed())
+        self.assertFalse((self.state / "staged.json").exists())
+
+    def test_peer_archive_must_match_the_core_receipt(self):
+        self.publish(1, 1, b"exact readback")
+        with self.assertRaisesRegex(ReleaseError, "differs from Core's verified receipt"):
+            self.stage_peer(self.zip_feed(), sha="0" * 64)
+        self.assertFalse((self.state / "staged.json").exists())
+
+    def test_peer_archive_rejects_non_feed_files_without_extraction(self):
+        self.publish(1, 1, b"valid package, invalid archive")
+        for path in ("../outside", "targets/unexpected/child"):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(ReleaseError, "invalid Mail update feed archive member"):
+                    self.stage_peer(self.zip_feed(extra=path))
+                self.assertFalse((self.state / "staged.json").exists())
+        self.assertFalse((self.root / "outside").exists())
 
     def test_receipt_only_follows_exact_verified_bytes(self):
         old = b"previous paired Mail test artifact"
