@@ -96,6 +96,29 @@ def browser(work, bundle, arm, theme, node, output):
             assert retire(client)
 
 
+def capture_review(driver, output, theme, mode):
+    images = {}
+    driver.chrome(REVIEW_WINDOW + "review.resizeTo(1520,890); review.moveTo(20,25);")
+    for width in (390, 1440):
+        driver.chrome(REVIEW_WINDOW + """
+            const b=review.document.getElementById("tabmail").currentTabInfo.browser;
+            for(const p of ["width","min-width","max-width"]) b.style.setProperty(p,arguments[0]+"px","important");
+        """, width)
+        wait_for(lambda: compose_review_page(driver, "return innerWidth") == width)
+        expected = "Send privately" if mode == "saved" else "Allow compose access"
+        assert compose_review_page(driver, """
+            const send=document.getElementById("send");
+            const note=document.getElementById("saved-version");
+            return document.documentElement.scrollWidth===innerWidth && !send.disabled
+                && send.textContent===arguments[0] && note.hidden===arguments[1]
+                && send.getBoundingClientRect().bottom<420
+                && matchMedia("(prefers-color-scheme: dark)").matches===arguments[2];
+        """, expected, mode == "permission", theme == "dark")
+        name = f"{mode}-review-{width}-{theme}-after"
+        images[name] = emit(driver, output, name, theme, width=width)
+    return images
+
+
 def observe(driver, screen, work, arm, theme, output):
     driver.chrome(COMPOSE, str(work / "attachment.bin"))
     wait_for(lambda: driver.chrome(COMPOSE_WINDOW + 'return !!w?.document.getElementById("button-send")'))
@@ -115,7 +138,8 @@ def observe(driver, screen, work, arm, theme, output):
 
     print(arm, theme, "permission", file=sys.stderr, flush=True)
     try:
-        allow_compose_review(driver, screen)
+        allow_compose_review(driver, screen,
+                             lambda: result.update(capture_review(driver, output, theme, "permission")))
     except TimeoutError:
         phase = driver.chrome(COMPOSE_WINDOW + REVIEW_WINDOW + """
             const n=review?.document.getElementById("addon-webext-permissions-notification");
@@ -141,22 +165,7 @@ def observe(driver, screen, work, arm, theme, output):
     print(arm, theme, "review", file=sys.stderr, flush=True)
     wait_for(lambda: compose_review_page(driver, 'return document.getElementById("status").textContent') == PAIRED)
     assert compose_review_page(driver, 'return document.getElementById("saved-version").textContent') == SAVED_VERSION
-    driver.chrome(REVIEW_WINDOW + "review.resizeTo(1520,890); review.moveTo(20,25);")
-    for width in (390, 1440):
-        driver.chrome(REVIEW_WINDOW + """
-            const b=review.document.getElementById("tabmail").currentTabInfo.browser;
-            for(const p of ["width","min-width","max-width"]) b.style.setProperty(p,arguments[0]+"px","important");
-        """, width)
-        wait_for(lambda: compose_review_page(driver, "return innerWidth") == width)
-        assert compose_review_page(driver, """
-            const send=document.getElementById("send");
-            const note=document.getElementById("saved-version");
-            return document.documentElement.scrollWidth===innerWidth && !send.disabled && !note.hidden
-                && send.getBoundingClientRect().bottom<420
-                && matchMedia("(prefers-color-scheme: dark)").matches===arguments[0];
-        """, theme == "dark")
-        name = f"saved-review-{width}-{theme}-after"
-        result[name] = emit(driver, output, name, theme, width=width)
+    result.update(capture_review(driver, output, theme, "saved"))
     return result
 
 
