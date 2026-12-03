@@ -1,0 +1,13 @@
+{
+  "version": "161.0",
+  "build_id": "20261120171716",
+  "platform": "linux-x86_64/en-US",
+  "url": "https://archive.mozilla.org/pub/thunderbird/releases/161.0/linux-x86_64/en-US/thunderbird-161.0.tar.xz",
+  "checksum_manifest_url": "https://archive.mozilla.org/pub/thunderbird/releases/161.0/SHA512SUMS",
+  "bytes": 91992584,
+  "sha512": "75c69b382f9f83fe18412559023e41424840c9e575b5630ef977ebe1696730d6b5e93bbeb2f8502bb05301ebb13e54f48cde5613bf8838f966fc9445d029eec0",
+  "launcher_sha256": "b03af8bda1a5cecc779577580520e17c2b57b64a80e1630d3f4e271951f2e36c",
+  "source_url": "https://archive.mozilla.org/pub/thunderbird/releases/161.0/source/thunderbird-161.0.source.tar.xz",
+  "thunderbird_revision": "f53f287971bad7e05aaa26bbefdda84c4aa6a16e",
+  "gecko_revision": "b00bde68873aedb80bea5c3ff8eba8344b50d3b4"
+}

@@ -34,7 +34,7 @@ DEPENDENCIES: Final = (
 )
 SIGNAL_MODULE: Final = "prebuilds/linux-x64/@signalapp+libsignal-client.node"
 SIGNAL_SHA256: Final = "e24a9e4c701686327d602944de2fc383bccf1b93c371661dd5998f97d8aed7d4"
-DEBIAN_REVISION: Final = 4
+DEBIAN_REVISION: Final = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,12 +112,13 @@ def stage_payload(inputs: PackageInputs, staging: Path) -> str:
         shutil.copyfile(ROOT / "scripts" / name, app / "scripts" / name)
     runtime = staging / "usr/lib/volparossa-mail/runtime"
     runtime.mkdir(mode=0o755)
-    thunderbird = json.loads((ROOT / "third_party/thunderbird-extension-smoke.json").read_bytes())["runtime_inputs"]
-    with verified_archive(inputs.thunderbird, ("sha512", thunderbird["distribution_sha512"]),
-                          thunderbird["distribution_bytes"]) as source:
+    thunderbird = json.loads((HERE / "thunderbird-linux-x64.json").read_bytes())
+    with verified_archive(inputs.thunderbird, ("sha512", thunderbird["sha512"]),
+                          thunderbird["bytes"]) as source:
         extract_archive(source, runtime / "thunderbird", "thunderbird")
     if hashlib.sha256((runtime / "thunderbird/thunderbird").read_bytes()).hexdigest() != thunderbird["launcher_sha256"]:
         raise PackageInputError("thunderbird_launcher_differs")
+    shutil.copyfile(HERE / "volparossa-no-ai.js", runtime / "thunderbird/defaults/pref/volparossa-no-ai.js")
     node = json.loads((HERE / "node-linux-x64.json").read_bytes())
     with verified_archive(inputs.node, ("sha256", node["sha256"]), node["bytes"]) as source:
         copy_node(source, runtime / "node")
@@ -135,7 +136,7 @@ def stage_payload(inputs: PackageInputs, staging: Path) -> str:
         shutil.copyfile(ROOT / name, notices / name)
     shutil.copyfile(ROOT / "third_party/MPL-2.0.txt", notices / "Thunderbird-MPL-2.0.txt")
     shutil.copyfile(runtime / "node/LICENSE", notices / "Node-LICENSE.txt")
-    for name in ("node-linux-x64.json", "libsignal-license.json", "README.md", "copyright"):
+    for name in ("thunderbird-linux-x64.json", "node-linux-x64.json", "libsignal-license.json", "README.md", "copyright"):
         shutil.copyfile(HERE / name, notices / name)
     with zipfile.ZipFile(io.BytesIO(contents[XPI_NAME])) as addon:
         version = json.loads(addon.read("manifest.json"))["version"]

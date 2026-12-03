@@ -1,7 +1,7 @@
 # Mail Debian candidate
 
 The package builder stages the paired Mail payload, the separate shared-Core
-setup scripts, a private Thunderbird 157.0 runtime and a private Node 24.19.0
+setup scripts, a private Thunderbird 161.0 runtime and a private Node 24.19.0
 runtime in `/usr/lib/volparossa-mail`. The Debian package depends on the shared
 `volparossa` package and `volparossa-core-apps (= 1)`.
 
@@ -23,12 +23,14 @@ python3 -B packaging/mail_debian.py --build \
   --thunderbird-archive "$INPUT/thunderbird.tar.xz" \
   --node-archive "$INPUT/node.tar.xz" \
   --npm-archives "$INPUT/npm" \
-  --output "$OUTPUT/volparossa-mail_0.1.8-4_amd64.deb" \
+  --output "$OUTPUT/volparossa-mail_0.1.8-5_amd64.deb" \
   --source-date-epoch "$SOURCE_DATE_EPOCH"
 ```
 
-The source XPI determines the application version. Debian revision `4`
-adds the paired commands to the desktop launcher. The established paired archive retains its
+The source XPI determines the application version. Debian revision `5` updates Thunderbird and locks its Gecko inference engine
+and experimental extension inference API off in the private runtime. The package
+ships the paired extension and its native host. The VOLPAROSSA public AI overlay,
+add-on, compute host and models are excluded. The established paired archive retains its
 original member inventory. The separate setup scripts are added during outer
 Debian packaging.
 
@@ -63,7 +65,7 @@ implementation reads its local extension policy from
 `/run/user/UID/thunderbird/policies.json`. A differing existing runtime policy
 stops preparation. Repeated preparation and recovery after interruption reuse
 the recorded profile and exact native registration.
-[Pinned policy implementation](https://hg.mozilla.org/releases/mozilla-release/raw-file/8eb25af4acf031ab1e06abf1a912275083c820ed/toolkit/components/enterprisepolicies/EnterprisePoliciesParent.sys.mjs)
+[Pinned policy implementation](https://hg.mozilla.org/releases/mozilla-release/raw-file/b00bde68873aedb80bea5c3ff8eba8344b50d3b4/toolkit/components/enterprisepolicies/EnterprisePoliciesParent.sys.mjs)
 
 To prepare the enrollment separately from application startup, use
 `volparossa-mail --profile "$MAIL_PROFILE" --prepare-only`. Its
@@ -84,4 +86,4 @@ live shared-Core attachment and distribution each require separate evidence.
 The Node archive digest comes from the official versioned checksum manifest.
 [Node checksums](https://nodejs.org/dist/v24.19.0/SHASUMS256.txt)
 The Thunderbird pin and notices are retained in the source checkout.
-[Thunderbird provenance](../third_party/thunderbird-extension-smoke.json)
+[Thunderbird provenance](thunderbird-linux-x64.json)

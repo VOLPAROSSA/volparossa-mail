@@ -34,7 +34,8 @@ on:
       - 'extensions/volparossa-peer-draft/**'
       - 'extensions/volparossa-mail-host/jmap.mjs'
       - 'tests/test_debian_package.py'
-      - 'third_party/thunderbird-extension-smoke.json'
+      - 'packaging/thunderbird-linux-x64.json'
+      - 'packaging/volparossa-no-ai.js'
       - 'third_party/MPL-2.0.txt'
 
 permissions:
@@ -65,9 +66,10 @@ jobs:
           set -euo pipefail
           mkdir -m 0700 -p build/debian-input/npm build/debian-output
           python3 -B scripts/peer_draft_install.py bundle build/debian-input/paired.tar.gz
-          url=$(jq -er .runtime_inputs.distribution_url third_party/thunderbird-extension-smoke.json)
+          url=$(jq -er .url packaging/thunderbird-linux-x64.json)
+          bytes=$(jq -er .bytes packaging/thunderbird-linux-x64.json)
           curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 --max-time 300 \
-            --max-filesize 86576560 --output build/debian-input/thunderbird.tar.xz "$url"
+            --max-filesize "$bytes" --output build/debian-input/thunderbird.tar.xz "$url"
           url=$(jq -er .url packaging/node-linux-x64.json)
           curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 --max-time 300 \
             --max-filesize 31633904 --output build/debian-input/node.tar.xz "$url"
@@ -137,6 +139,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --env "EXPECTED_THUNDERBIRD=$(jq -er .version packaging/thunderbird-linux-x64.json)" \
             --user mail-owner --tmpfs /tmp:rw,nosuid,nodev volparossa-mail-debian-proof \
             /bin/sh -euc '
               export HOME=/tmp/mail-owner MOZ_CRASHREPORTER_DISABLE=1 MOZ_CRASHREPORTER_NO_REPORT=1
@@ -146,7 +149,12 @@ jobs:
               "$runtime/runtime/node/bin/node" --input-type=module -e \
                 "const signal = await import(process.argv[1]); if (typeof signal.PrivateKey.generate !== \"function\") process.exit(1)" \
                 "$runtime/app/integration/signal-mail/node_modules/@signalapp/libsignal-client/dist/index.js"
-              "$runtime/runtime/thunderbird/thunderbird" --version | grep -F "Thunderbird 157.0"
+              version=$("$runtime/runtime/thunderbird/thunderbird" --version)
+              test "${version#Mozilla }" = "Thunderbird $EXPECTED_THUNDERBIRD"
+              test "$(find "$runtime" -name "*.xpi")" = "$runtime/app/volparossa-peer-draft.xpi"
+              test -z "$(find "$runtime" \
+                \( -iname "*public_compute*" -o -iname "*public-ai*" -o -iname "Volparossa*Compute*" \
+                   -o -iname "VolparossaMailAI*" -o -iname "*.gguf" -o -iname "*.onnx" \))"
             '
       - name: Open the unpacked Mail package on the isolated owner's X11 display
         run: |
@@ -180,10 +188,12 @@ jobs:
           package="build/debian-output/$MAIL_DEBIAN_PACKAGE"
           jq -n --arg revision "$(git rev-parse HEAD)" --arg sha "$(sha256sum "$package" | cut -d" " -f1)" \
             --arg paired "$(sha256sum build/debian-input/paired.tar.gz | cut -d" " -f1)" \
+            --arg thunderbird "$(jq -er .version packaging/thunderbird-linux-x64.json)" \
             --argjson bytes "$(stat -c %s "$package")" \
             '{version:1, source_revision:$revision, package_sha256:$sha, package_bytes:$bytes,
               paired_archive_sha256:$paired, deterministic_rebuild:true, separate_private_runtimes:true,
-              debian_13_runtime:true, node_version:"24.19.0", thunderbird_version:"157.0",
+              debian_13_runtime:true, node_version:"24.19.0", thunderbird_version:$thunderbird,
+              volparossa_public_ai_packaged:false, volparossa_public_ai_registered:false,
               signal_import:true, explicit_profile_required:false, maintainer_scripts:false,
               copyright_retained:true,
               core_connection_verified:false, native_first_launch_verified:true, paired_profile_tools_verified:true}' \

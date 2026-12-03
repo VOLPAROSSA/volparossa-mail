@@ -13,11 +13,11 @@ License: GPL-3.0-only
 Files: usr/lib/volparossa-mail/runtime/thunderbird/*
 Copyright: See the unchanged notices in the supplied Thunderbird distribution.
 License: MPL-2.0 and other-licenses
- Thunderbird 157.0 and its complete distribution notices are retained.
+ Thunderbird 161.0 and its complete distribution notices are retained.
  The MPL text is also supplied in
  /usr/share/doc/volparossa-mail/Thunderbird-MPL-2.0.txt.
  Source provenance and the pinned Thunderbird and Gecko revisions are in
- /usr/share/doc/volparossa-mail/THIRD_PARTY_LICENSES.md.
+ /usr/share/doc/volparossa-mail/thunderbird-linux-x64.json.
  The upstream Thunderbird source repository is
  https://github.com/thunderbird/thunderbird-desktop .
 
