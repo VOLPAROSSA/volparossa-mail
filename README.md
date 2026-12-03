@@ -9,21 +9,21 @@ contacts you already use. VOLPAROSSA Mail builds on Thunderbird, aiming to keep
 ordinary email alongside encrypted delivery between compatible participants and
 an owner-controlled mailbox using Stalwart.
 
+For Debian 13 amd64, get the standalone development download from the
+[installation and upgrade guide](docs/shared-core-linux.md). It installs Mail
+with the shared Core or reuses a compatible installation. Open **VOLPAROSSA
+Mail** from your app menu and configure your email account in Thunderbird.
+
 On Linux, a Thunderbird user can save a draft locally, review its paired
 recipient and send it into encrypted peer custody. The receiving owner’s
 Stalwart mailbox checks the complete message before acknowledging both providers.
 The owner can pick up messages once, or leave the receiver running to collect
 new mail after reconnection. Thunderbird opens them in its ordinary Inbox.
-[Download the Linux alpha](https://github.com/VOLPAROSSA/volparossa-mail/releases/tag/v0.1.2-alpha.1) ·
+[Download the separate Linux add-on](https://github.com/VOLPAROSSA/volparossa-mail/releases/tag/v0.1.2-alpha.1) ·
 [Install the paired-mail add-on](docs/paired-mail-linux.md) ·
 [Upgrade an existing paired Mail installation](docs/paired-mail-linux-upgrade.md) ·
 [Configure the receiver](integration/peer-mail/README.md) ·
 [Read the Thunderbird delivery results](docs/evidence/README.md)
-
-For the Debian 13 amd64 development candidate, get the standalone archive from
-the [installation guide](docs/shared-core-linux.md). It installs Mail with the
-shared Core or reuses a compatible installation. Open **VOLPAROSSA Mail** from
-the desktop app menu and configure your email account in Thunderbird.
 
 **Development integration, not a finished mail client.** No production account, mail
 server, DNS record or network participation is activated by this repository.
@@ -42,9 +42,13 @@ devices. Separate local profiles preserve the original encrypted packet and
 message bytes across process restarts.
 
 The current alpha requires the owners to pair their devices and approve the
-recipient’s address. The two-desktop trial uses independently keyed provider
-stores on the same machine. Automatic address discovery and public Internet
-mail reception remain in development. [Core](https://github.com/VOLPAROSSA/volparossa)
+recipient’s address. In the protected trial, two independent Core custodians
+held the encrypted message while the recipient was offline, and changing
+which owner was online preserved the complete message. Automatic address
+discovery remains in development. An owner who operates a public SMTP gateway
+can follow the separate gateway setup.
+[Protected Mail trial](https://github.com/VOLPAROSSA/volparossa/actions/runs/47179643313/attempts/1)
+· [Owner-operated SMTP gateway](docs/external-smtp.md)
 
 ## Cooperative intelligence
 

@@ -33,7 +33,7 @@ Open **VOLPAROSSA Mail** from the app menu. It creates its private default profi
 and opens the Thunderbird email account form. Core operator permissions and
 network participation require explicit setup.
 [Native first-launch test](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/47150026737/attempts/1)
-· [SMTP and IMAP test of the packaged Thunderbird](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/47169557774/attempts/1)
+· [SMTP and IMAP test of the packaged Thunderbird](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/47183138969/attempts/1)
 
 ## Configure Core for paired delivery
 
