@@ -10,7 +10,7 @@ const out=path.resolve(root,process.env.QA_OUTPUT||'qa/browser');fs.mkdirSync(ou
 const url=process.env.SITE_QA_URL||'http://127.0.0.1:8781/volparossa-mail/';
 const assert=(v,m)=>{if(!v)throw Error(m);};
 const results=[],accessibility=[];
-const sections=['hero','foundation','delivery','offline-custody','own-mailbox','shared-brain','privacy','evidence','contribute'];
+const sections=['hero','foundation','delivery','offline-custody','own-mailbox','install','privacy','evidence','contribute'];
 
 async function loadAll(page){
  await page.evaluate(()=>document.fonts.ready);

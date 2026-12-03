@@ -70,9 +70,12 @@ def check(output, production, origin='https://volparossa.org', base_path='/volpa
         errors.append('Wrong sitemap route')
     if page.headings.count('h1') != 1 or any(tag not in page.tags for tag in ['header','main','footer','nav']):
         errors.append('Heading or landmark structure is missing')
-    for ident in ['main','hero','foundation','delivery','offline-custody','own-mailbox','shared-brain','privacy','evidence','contribute']:
+    for ident in ['main','hero','foundation','delivery','offline-custody','own-mailbox','install','privacy','evidence','contribute']:
         if ident not in page.ids:
             errors.append('Missing section anchor '+ident)
+    for target in [data['bundle_url'], data['bundle_url'] + '.sha256', data['release_url'], data['guide_url']]:
+        if target not in page.links:
+            errors.append('Missing download or installation link: ' + target)
     for path in page.links + page.assets:
         url = urlsplit(path)
         if url.scheme or url.netloc:
@@ -146,7 +149,7 @@ def check(output, production, origin='https://volparossa.org', base_path='/volpa
         name=variants[kind][-1]['stem']+'.avif'
         if (output/'assets/mail'/name).stat().st_size>budget:
             errors.append('Hero AVIF budget exceeded: '+name)
-    for phrase in ['Signal Protocol','Stored does not mean imported','Imported does not mean read','Private correspondence is not supported','30 September 2026','313','not send mail or install a mail server','not been demonstrated']:
+    for phrase in ['Signal Protocol','Stored does not mean imported','Imported does not mean read','30 September 2026','313','not send mail or install a mail server']:
         if phrase not in html:errors.append('Missing visible product boundary: '+phrase)
     if 'data-peer="a"' not in html or 'data-route="route-two"' not in html:errors.append('Missing complete network')
     if errors:

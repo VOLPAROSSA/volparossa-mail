@@ -9,10 +9,11 @@ contacts you already use. VOLPAROSSA Mail builds on Thunderbird, aiming to keep
 ordinary email alongside encrypted delivery between compatible participants and
 an owner-controlled mailbox using Stalwart.
 
-For Debian 13 amd64, get the standalone development download from the
-[installation and upgrade guide](docs/shared-core-linux.md). It installs Mail
-with the shared Core or reuses a compatible installation. Open **VOLPAROSSA
-Mail** from your app menu and configure your email account in Thunderbird.
+For Debian 13 amd64, download [VOLPAROSSA Mail 0.1.8-5](https://github.com/VOLPAROSSA/volparossa-mail/releases/tag/v0.1.8-5)
+and follow the [installation and upgrade guide](docs/shared-core-linux.md).
+The installer installs the shared Core or reuses a compatible installation.
+Open **VOLPAROSSA Mail** from your app menu and configure your existing email
+account in Thunderbird. This release ships without VOLPAROSSA AI features.
 
 On Linux, a Thunderbird user can save a draft locally, review its paired
 recipient and send it into encrypted peer custody. The receiving owner’s
@@ -25,8 +26,7 @@ new mail after reconnection. Thunderbird opens them in its ordinary Inbox.
 [Configure the receiver](integration/peer-mail/README.md) ·
 [Read the Thunderbird delivery results](docs/evidence/README.md)
 
-**Development integration, not a finished mail client.** No production account, mail
-server, DNS record or network participation is activated by this repository.
+Paired delivery and owner-operated mail hosting require separate setup.
 
 ## Keep your mail, add the network
 
@@ -41,7 +41,7 @@ The [paired-owner mail adapter](integration/signal-mail/README.md) uses libsigna
 devices. Separate local profiles preserve the original encrypted packet and
 message bytes across process restarts.
 
-The current alpha requires the owners to pair their devices and approve the
+Paired delivery requires the owners to pair their devices and approve the
 recipient’s address. In the protected trial, two independent Core custodians
 held the encrypted message while the recipient was offline, and changing
 which owner was online preserved the complete message. Automatic address
@@ -50,7 +50,7 @@ can follow the separate gateway setup.
 [Protected Mail trial](https://github.com/VOLPAROSSA/volparossa/actions/runs/47179643313/attempts/1)
 · [Owner-operated SMTP gateway](docs/external-smtp.md)
 
-## Cooperative intelligence
+## Development experiment
 
 The experimental Linux MailExtension opens **VOLPAROSSA AI** from the Thunderbird
 toolbar. It uses the public-task panel and protocol also used by the Thunderbird
