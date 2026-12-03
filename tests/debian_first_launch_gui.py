@@ -47,7 +47,9 @@ def active_addon(profile: Path, version: str) -> bool:
     database = profile / "extensions.json"
     if not database.is_file():
         return False
-    addons = [item for item in json.loads(database.read_bytes())["addons"] if item["id"] == ADDON]
+    installed = json.loads(database.read_bytes())["addons"]
+    assert all(item["id"] != "volparossa-public-ai@volparossa.local" for item in installed)
+    addons = [item for item in installed if item["id"] == ADDON]
     return (len(addons) == 1 and addons[0]["version"] == version and addons[0]["active"] is True
             and addons[0]["userDisabled"] is False and addons[0]["appDisabled"] is False)
 
@@ -60,6 +62,7 @@ def verify_registration(profile: Path) -> None:
     assert record["phase"] == "prepared" and record["profile"] == str(profile)
     assert (record["profile_device"], record["profile_inode"]) == (info.st_dev, info.st_ino)
     directory = state / "home/.mozilla/native-messaging-hosts"
+    assert {path.name for path in directory.glob("*.json")} == {f"{HOST}.json"}
     registration = json.loads((directory / f"{HOST}.json").read_bytes())
     bridge = PACKAGE / "app/integration/peer-mail/thunderbird-host.py"
     assert registration["name"] == HOST and registration["type"] == "stdio"

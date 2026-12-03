@@ -23,7 +23,6 @@ from peer_draft_install import (
     ADDON_ID, HOST_MEMBER, ROOT, XPI_NAME, check_update_xpi, owner_directory, read_owner_file, write_record,
 )
 
-PREFERENCE: Final = b'user_pref("toolkit.policies.perUserDir", true);\n'
 RECORD: Final = "enrollment.json"
 LIMIT: Final = 16384
 PAIRED_COMMANDS: Final = {
@@ -53,7 +52,7 @@ class FirstLaunch:
 
     @property
     def policy(self) -> Path:
-        return self.runtime / "thunderbird/policies.json"
+        return self.binary.parent / "distribution/policies.json"
 
     @property
     def node(self) -> Path:
@@ -70,10 +69,11 @@ class FirstLaunch:
                            XDG_RUNTIME_DIR=str(self.runtime))
         return environment
 
-    def policy_bytes(self) -> bytes:
-        settings = {"installation_mode": "normal_installed",
-                    "install_url": (self.application / XPI_NAME).as_uri(), "updates_disabled": True}
-        return json.dumps({"policies": {"ExtensionSettings": {ADDON_ID: settings}}}, sort_keys=True).encode("ascii")
+
+def paired_policy(application: Path) -> bytes:
+    settings = {"installation_mode": "normal_installed",
+                "install_url": (application / XPI_NAME).as_uri(), "updates_disabled": True}
+    return json.dumps({"policies": {"ExtensionSettings": {ADDON_ID: settings}}}, sort_keys=True).encode("ascii")
 
 
 def default_profile(*, create: bool = True) -> Path:
@@ -205,9 +205,8 @@ def prepare(selection: FirstLaunch) -> None:
     for path in (selection.node, selection.binary, selection.application / HOST_MEMBER):
         package_file(path, 256 * 1024**2, executable=True)
     package_file(selection.application / "scripts/peer_draft_install.py", 256 * 1024)
-    if selection.policy.parent.exists():
-        private_parent(selection.policy.parent)
-        existing(selection.policy, selection.policy_bytes())
+    if package_file(selection.policy, LIMIT) != paired_policy(selection.application):
+        raise FirstLaunchError("package_policy_differs")
     recorded(selection)
     with enrollment_lock(selection), idle_profile(selection.profile) as verify_profile:
         record = selection.state / RECORD
@@ -219,10 +218,6 @@ def prepare(selection: FirstLaunch) -> None:
             directory = selection.state / name
             directory.mkdir(mode=0o700, exist_ok=True)
             private_parent(directory)
-        selection.policy.parent.mkdir(mode=0o700, exist_ok=True)
-        private_parent(selection.policy.parent)
-        write_once(selection.policy, selection.policy_bytes())
-        write_once(selection.profile / "user.js", PREFERENCE)
         result = subprocess.run(
             [sys.executable, "-I", "-B", str(selection.application / "scripts/peer_draft_install.py"),
              "register", "--node", str(selection.node)], env=selection.environment(),
