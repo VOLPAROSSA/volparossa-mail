@@ -301,6 +301,20 @@ class ManagedHealth(unittest.TestCase):
         self.enrollment.write_text(json.dumps({"profile": str(self.profile), "profile_device": identity.st_dev,
                                                "profile_inode": identity.st_ino, "policy": str(self.root / "policy")}))
         self.enrollment.chmod(0o600)
+        holder_code = """
+import fcntl, sys
+with open(sys.argv[1], "a+b") as profile_lock:
+    fcntl.lockf(profile_lock, fcntl.LOCK_EX)
+    print("ready", flush=True)
+    sys.stdin.buffer.read(1)
+"""
+        lock = self.profile / ".parentlock"
+        lock.touch(mode=0o600)
+        self.holder = subprocess.Popen([sys.executable, "-B", "-c", holder_code, str(lock)],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(self.stop_profile_process)
+        self.assertEqual(self.holder.stdout.readline().strip(), b"ready")
+        self.enterContext(patch.object(host.os, "getppid", return_value=self.holder.pid))
         self.health = self.package.parent / "health.json"
         self.health.write_text("previous receipt")
         self.health.chmod(0o600)
@@ -324,6 +338,12 @@ class ManagedHealth(unittest.TestCase):
     def complete_runtime_check(self, *args, **kwargs):
         kwargs["stdout"].write(b"VOLPAROSSA managed Signal health 1\n")
         return subprocess.CompletedProcess(args[0], 0)
+
+    def stop_profile_process(self):
+        if self.holder.poll() is None:
+            self.holder.communicate(input=b"x", timeout=5)
+        else:
+            self.holder.communicate(timeout=5)
 
     def exchange(self, request=None):
         raw = json.dumps(self.request if request is None else request).encode()
@@ -400,3 +420,37 @@ class ManagedHealth(unittest.TestCase):
         self.runtime.return_value = subprocess.CompletedProcess([], 0)
         self.assertEqual(self.exchange(), {"status": "managed_health_failed"})
         self.assertEqual(json.loads(self.health.read_bytes())["result"], "failed")
+
+    def test_another_profile_process_cannot_replace_the_enrolled_health(self):
+        with patch.object(host.os, "getppid", return_value=os.getpid()):
+            self.assertEqual(self.exchange(), {"status": "unconfirmed"})
+        self.assertEqual(self.health.read_text(), "previous receipt")
+        self.runtime.assert_not_called()
+
+    def test_a_closed_enrolled_profile_cannot_confirm_health(self):
+        self.stop_profile_process()
+        self.assertEqual(self.exchange(), {"status": "unconfirmed"})
+        self.assertEqual(self.health.read_text(), "previous receipt")
+        self.runtime.assert_not_called()
+
+    def test_profile_exit_during_runtime_check_preserves_the_previous_receipt(self):
+        def finish_after_profile_exit(*args, **kwargs):
+            result = self.complete_runtime_check(*args, **kwargs)
+            self.stop_profile_process()
+            return result
+
+        self.runtime.side_effect = finish_after_profile_exit
+        self.assertEqual(self.exchange(), {"status": "unconfirmed"})
+        self.assertEqual(self.health.read_text(), "previous receipt")
+
+    def test_replaced_profile_lock_preserves_the_previous_receipt(self):
+        def finish_after_lock_replacement(*args, **kwargs):
+            result = self.complete_runtime_check(*args, **kwargs)
+            lock = self.profile / ".parentlock"
+            lock.unlink()
+            lock.touch(mode=0o600)
+            return result
+
+        self.runtime.side_effect = finish_after_lock_replacement
+        self.assertEqual(self.exchange(), {"status": "unconfirmed"})
+        self.assertEqual(self.health.read_text(), "previous receipt")

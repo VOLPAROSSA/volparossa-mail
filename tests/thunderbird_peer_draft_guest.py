@@ -535,6 +535,27 @@ def verify_competing_thunderbird_start(profile):
         verify_profile_lock()
 
 
+def verify_other_profile_cannot_report_health(work, profile, installed, version):
+    other = work / "other-profile"
+    other.mkdir(mode=0o700)
+    shutil.copyfile(profile / "user.js", other / "user.js")
+    with sender_ui(other, manage_windows=True) as (driver, screen):
+        verify_managed_bundle(driver, other, installed, version)
+        screen.click(*wait_for(lambda: driver.chrome(CENTER, f"button[extension='{ADDON}']")))
+        wait_for(lambda: driver.chrome(
+            "return document.getElementById('tabmail')?.currentTabInfo?.browser?"
+            ".currentURI.spec.startsWith('moz-extension:')"
+        ))
+        wait_for(lambda: driver.page("return !!(window.wrappedJSObject?.browser || globalThis.browser)?.runtime"))
+        reply = driver.page("""
+            const runtime = (window.wrappedJSObject?.browser || globalThis.browser).runtime;
+            return runtime.sendNativeMessage("org.volparossa.peer_mail", {
+              version: 1, operation: "check_managed_health", addon_version: runtime.getManifest().version,
+            });
+        """)
+        assert reply == {"status": "unconfirmed"}, reply
+
+
 def managed_selection(work, update_python, core_revision):
     from mail_managed_install import SIGNAL_MODULE
 
@@ -603,6 +624,9 @@ def managed_selection(work, update_python, core_revision):
         installed_sha = verify_managed_bundle(driver, profile, installed, version)
         wait_health("passed")
         review_upgraded_draft(driver, screen, uri, version)
+    last_health = health.read_bytes()
+    verify_other_profile_cannot_report_health(work, profile, installed, version)
+    assert health.read_bytes() == last_health
     module = store / SIGNAL_MODULE
     unavailable = module.with_suffix(".withheld")
     module.rename(unavailable)
@@ -624,6 +648,7 @@ def managed_selection(work, update_python, core_revision):
     return {"running_profile_refused": True, "competing_start_refused_with_lock_intact": True,
             "stable_policy_installed_selected_xpi": True,
             "observed_startup_health_failure_and_recheck": True,
+            "other_profile_health_refused": True,
             "preserved_draft_and_previous_package": True, "release_sha256": release["sha256"],
             "policy_installed_xpi_sha256": installed_sha, "selected_version": version}
 

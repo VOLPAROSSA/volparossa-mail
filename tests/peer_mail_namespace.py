@@ -134,6 +134,7 @@ def run(args):
             assert receipt["competing_start_refused_with_lock_intact"] is True
             assert receipt["stable_policy_installed_selected_xpi"] is True
             assert receipt["observed_startup_health_failure_and_recheck"] is True
+            assert receipt["other_profile_health_refused"] is True
             assert receipt["preserved_draft_and_previous_package"] is True
             return receipt
         if args.compose_review:

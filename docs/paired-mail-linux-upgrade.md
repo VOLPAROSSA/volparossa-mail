@@ -197,7 +197,8 @@ python -I -B scripts/mail_managed_install.py --root "$MANAGED_MAIL" --status
 ```
 
 The selected add-on reports to its registered native host during startup.
-The host compares the selected and installed add-on bytes to the release
+The host verifies that the launching Thunderbird process holds the enrolled
+profile's POSIX lock. It compares the selected and installed add-on bytes to the release
 record and runs an in-memory Signal check using the enrolled runtime. The
 status shows `selected` until that release has a check result, then reports
 `health_check_passed` or `health_check_failed` with its check time. `paused`

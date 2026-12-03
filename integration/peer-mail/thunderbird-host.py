@@ -3,8 +3,9 @@
 """Thunderbird native messaging bridge to the owner's address-bound peer sender."""
 
 import base64
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+import ctypes
 from email import policy
 from email.parser import BytesParser
 import fcntl
@@ -60,6 +61,36 @@ class IncompleteAttachment(ValueError):
 
 class TooLarge(ValueError):
     pass
+
+
+class ProfileLock(ctypes.Structure):
+    _fields_ = [("l_type", ctypes.c_short), ("l_whence", ctypes.c_short),
+                ("l_start", ctypes.c_int64), ("l_len", ctypes.c_int64), ("l_pid", ctypes.c_int)]
+
+
+@contextmanager
+def enrolled_profile_process(profile: Path) -> Iterator[Callable[[], None]]:
+    if sys.platform != "linux" or os.uname().machine != "x86_64" or ctypes.sizeof(ProfileLock) != 32:
+        raise ValueError("unsupported managed Mail profile lock ABI")
+    lock = profile / ".parentlock"
+    fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o022):
+            raise ValueError("invalid managed Mail profile lock")
+
+        def verify() -> None:
+            if not os.path.samestat(info, lock.lstat()):
+                raise ValueError("managed Mail profile lock was replaced")
+            query = ProfileLock(fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
+            held = ProfileLock.from_buffer_copy(fcntl.fcntl(stream.fileno(), fcntl.F_GETLK, bytes(query)))
+            if (held.l_type != fcntl.F_WRLCK or held.l_whence != os.SEEK_SET
+                    or held.l_start != 0 or held.l_len != 0 or held.l_pid != os.getppid()):
+                raise ValueError("the requesting Thunderbird process does not hold the enrolled profile")
+
+        verify()
+        yield verify
 
 
 def managed_record_path():
@@ -245,32 +276,34 @@ def managed_health() -> dict[str, str]:
             or type(enrolled["profile_device"]) is not int or type(enrolled["profile_inode"]) is not int
             or (info.st_dev, info.st_ino) != (enrolled["profile_device"], enrolled["profile_inode"])):
         raise ValueError("managed Mail profile identity changed")
-    result = "failed"
-    try:
-        for xpi in (package / "volparossa-peer-draft.xpi",
-                    profile / "extensions/volparossa-peer-draft@volparossa.local.xpi"):
-            if (xpi.resolve(strict=True) != xpi
-                    or hashlib.sha256(managed_bytes(xpi, 2 * 1024 * 1024)).hexdigest() != release["xpi_sha256"]):
-                raise ValueError("managed Mail installed extension differs from the selected build")
-        signal_runtime_check(package)
-        result = "passed"
-    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+    with enrolled_profile_process(profile) as verify_browser:
         result = "failed"
-    receipt = {"release_sha256": release["sha256"], "xpi_sha256": release["xpi_sha256"],
-               "addon_version": release["addon_version"], "result": result, "checked_at_unix": int(time.time())}
-    with tempfile.TemporaryDirectory(dir=record.parent) as temp:
-        candidate = Path(temp) / "health.json"
-        with candidate.open("xb") as output:
-            os.fchmod(output.fileno(), 0o600)
-            output.write(json.dumps(receipt, sort_keys=True).encode("ascii"))
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(candidate, record.parent / "health.json")
-    fd = os.open(record.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+        try:
+            for xpi in (package / "volparossa-peer-draft.xpi",
+                        profile / "extensions/volparossa-peer-draft@volparossa.local.xpi"):
+                if (xpi.resolve(strict=True) != xpi
+                        or hashlib.sha256(managed_bytes(xpi, 2 * 1024 * 1024)).hexdigest() != release["xpi_sha256"]):
+                    raise ValueError("managed Mail installed extension differs from the selected build")
+            signal_runtime_check(package)
+            result = "passed"
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            result = "failed"
+        receipt = {"release_sha256": release["sha256"], "xpi_sha256": release["xpi_sha256"],
+                   "addon_version": release["addon_version"], "result": result, "checked_at_unix": int(time.time())}
+        with tempfile.TemporaryDirectory(dir=record.parent) as temp:
+            candidate = Path(temp) / "health.json"
+            with candidate.open("xb") as output:
+                os.fchmod(output.fileno(), 0o600)
+                output.write(json.dumps(receipt, sort_keys=True).encode("ascii"))
+                output.flush()
+                os.fsync(output.fileno())
+            verify_browser()
+            os.replace(candidate, record.parent / "health.json")
+        fd = os.open(record.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
     return {"status": "managed_health_" + result}
 
 
