@@ -39,6 +39,10 @@ from thunderbird_owner_inbox import PANE
 from thunderbird_composed_draft import SMTP_BODY, SMTP_SUBJECT, save_in_composer, send_in_composer
 
 ADDON = "volparossa-peer-draft@volparossa.local"
+SENDER_PREFERENCES = PREFERENCES | {
+    "mailnews.mark_message_read.auto": False,
+    "mail.provider.suppress_dialog_on_startup": True,
+}
 PAIRED_REVIEW = "The recipient is paired. Send this saved version, including its attachments, into private custody."
 UNPAIRED_REVIEW = "This draft has no matching paired sender and recipient. You can choose ordinary mail in Thunderbird."
 RETAINED_REVIEW = "You already chose to send this saved draft privately. Check or resume the original delivery."
@@ -164,7 +168,6 @@ def click_draft(driver, screen, source, compose):
     assert Path(registered).with_suffix(".node").resolve(strict=True) == Path(NODE)
     assert shutil.which("node") != NODE
     assert driver.command("Addon:Install", path="/opt/peer-draft.xpi", temporary=False) == ADDON
-    dismiss_account_hub(driver, screen)
     if compose:
         uri, original = save_in_composer(driver, screen, source)
     else:
@@ -253,18 +256,10 @@ def close_review(driver):
     wait_for(lambda: driver.chrome(PANE + "return !!pane?.folderPane"))
 
 
-def dismiss_account_hub(driver, screen):
-    def hub_is_open():
-        return driver.chrome('return !!document.querySelector("account-hub-container")?.modal?.open')
-
-    if hub_is_open():
-        screen.press("Escape")
-        wait_for(lambda: not hub_is_open())
-
-
 def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
            recipient="owner@volparossa.test", send_enabled=True):
-    dismiss_account_hub(driver, screen)
+    hub_is_open = driver.chrome('return !!document.querySelector("account-hub-container")?.modal?.open')
+    assert not hub_is_open, "account setup blocks Mail toolbar"
     driver.chrome(PANE + "pane.displayFolder(arguments[0])", uri)
     coords = wait_for(
         lambda: driver.chrome(
@@ -421,9 +416,8 @@ def trial(work, compose):
         PATH=f"{runtime}:/usr/bin:/bin",
     )
     Path("/tmp/.X11-unix").mkdir(mode=0o1777, exist_ok=True)
-    prefs = PREFERENCES | {"mailnews.mark_message_read.auto": False}
     (profile / "user.js").write_text(
-        "".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items())
+        "".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in SENDER_PREFERENCES.items())
     )
     attachment = bytes.fromhex("000102030405feff")
     source = work / ("attachment.bin" if compose else "source.eml")
