@@ -91,17 +91,18 @@ jobs:
             -f - "$RUNNER_TEMP/owner-install" <<'DOCKERFILE'
           FROM debian:13-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
           ARG STALWART_SHA256
+          RUN apt-get update
           RUN --mount=type=bind,source=mail.tar.gz,target=/tmp/mail.tar.gz,readonly \
               --mount=type=bind,source=volparossa-mail-owner-debian13-amd64.tar.gz,target=/tmp/owner.tar.gz,readonly \
               mkdir /tmp/mail /tmp/owner \
               && tar -xzf /tmp/mail.tar.gz -C /tmp/mail \
               && tar -xzf /tmp/owner.tar.gz -C /tmp/owner \
               && /tmp/owner/installer/volparossa-app-install --check-core | grep -F '"state":"missing"' \
-              && printf 'y\n' | /tmp/mail/installer/install --install \
+              && printf 'y\n' | DEBIAN_FRONTEND=noninteractive /tmp/mail/installer/install --install \
               && sha256sum /usr/bin/volparossa /usr/bin/volparossa-agent /usr/bin/volparossa-mail > /tmp/installed.sha256 \
               && rm /tmp/owner/installer/core.deb /tmp/owner/installer/private-dns-worker.deb \
               && /tmp/owner/installer/volparossa-app-install --check-core | grep -F '"state":"compatible"' \
-              && /tmp/owner/installer/install --install \
+              && DEBIAN_FRONTEND=noninteractive /tmp/owner/installer/install --install \
               && sha256sum --check --strict /tmp/installed.sha256 \
               && dpkg-query -W -f='${Status} ${Version}\n' volparossa-mail-owner | grep -Fx 'install ok installed 0.16.24-1' \
               && test ! -e /var/lib/volparossa-mail \
