@@ -58,7 +58,7 @@ base="$owner_home/.local/lib/volparossa-mail-update"
 sudo install -d -m 0700 -o "$account" -g "$account" "$base/scripts" "$base/tests/update" \
   "$owner_home/.config/systemd/user/volparossa-mail-update.timer.d"
 sudo cp -a -- "$(dirname "$(dirname "$python")")" "$base/python"
-sudo cp -- scripts/{mail_update_tick,mail_update,mail_managed_install,peer_draft_install}.py "$base/scripts/"
+sudo cp -- scripts/{mail_update_tick,mail_update,mail_update_feed,mail_managed_install,peer_draft_install}.py "$base/scripts/"
 sudo cp -- tests/update/{mail_timer_fixture,mail_feed_fixture}.py "$base/tests/update/"
 sudo cp -- packaging/systemd/user/volparossa-mail-update.{service,timer} "$owner_home/.config/systemd/user/"
 sudo chown -R "$account:$account" "$owner_home"
