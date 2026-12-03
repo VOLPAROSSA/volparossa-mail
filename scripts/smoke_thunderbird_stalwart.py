@@ -52,10 +52,12 @@ def retire(process):
     return False
 
 
-def mailbox(admin, password, *, smtp=False, inbox=False):
+def mailbox(admin, password, report, *, smtp=False, inbox=False):
+    report["phase"] = "mailbox-domain-create"
     domain = server.created(server.call("fixture-admin", admin, "x:Domain/set", {"create": {"fixture": {
         "name": "volparossa.test", "isEnabled": True, "certificateManagement": {"@type": "Manual"},
         "dnsManagement": {"@type": "Manual"}, "dkimManagement": {"@type": "Manual"}}}}), "fixture")
+    report["phase"] = "mailbox-account-create"
     user = server.account_object(domain, password)
     if smtp:
         user["permissions"]["enabledPermissions"].update({"emailReceive": True, "jmapEmailQuery": True})
@@ -65,7 +67,9 @@ def mailbox(admin, password, *, smtp=False, inbox=False):
     account = server.created(server.call("fixture-admin", admin, "x:Account/set",
         {"create": {"fixture": user}}), "fixture")
     owner = "owner@volparossa.test"
+    report["phase"] = "mailbox-owner-session"
     server.verify_owner(owner, password, account)
+    report["phase"] = "mailbox-create"
     destination = server.created(server.call(owner, password, "Mailbox/set", {"accountId": account,
         "create": {"fixture": {"name": "VOLPAROSSA fixture", "parentId": None}}}), "fixture")
     return owner, account, destination
@@ -102,9 +106,9 @@ def exercise(report, processes, log, *, smtp=False, inbox=False):
     environment = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TMPDIR": str(PRIVATE / "tmp"),
                    "STALWART_HOSTNAME": "mail.volparossa.test", "STALWART_RECOVERY_MODE": "1",
                    "STALWART_RECOVERY_ADMIN": "fixture-admin:" + admin}
-    report["phase"] = "mailbox-provision"
+    report["phase"] = "mailbox-server-start"
     original = server.start_server(environment, log, admin, processes)
-    owner, account, destination = mailbox(admin, password, smtp=smtp, inbox=inbox)
+    owner, account, destination = mailbox(admin, password, report, smtp=smtp, inbox=inbox)
     message = PRIVATE / "fixture.eml"
     message.write_bytes(server.MESSAGE)
     profile = PRIVATE / "profile"
@@ -225,10 +229,12 @@ def guest(host_namespace, *, smtp=False, inbox=False):
             exercise(report, processes, log, smtp=smtp, inbox=inbox)
     except Exception as exc:
         report["error_class"] = type(exc).__name__
+        if isinstance(exc, ValueError) and str(exc) in server.ERROR_CODES:
+            report["error_code"] = str(exc)
         import traceback
         # Fixed-source line numbers aid diagnosis without exposing request bodies, credentials or paths.
         frames = traceback.extract_tb(exc.__traceback__)
-        frame = frames[-2] if frames[-1].name == "wait_for" and len(frames) > 1 else frames[-1]
+        frame = frames[-2] if frames[-1].name in ("wait_for", "require") and len(frames) > 1 else frames[-1]
         source = Path(frame.filename).name
         if source in SCRIPTS:
             report["error_source"] = source

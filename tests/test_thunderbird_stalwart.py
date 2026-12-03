@@ -19,6 +19,66 @@ from thunderbird_import_observer import EXPECTED
 
 
 class Fixture(unittest.TestCase):
+    def test_provision_failures_identify_the_operation_without_exporting_private_errors(self):
+        private_detail = "private-password /private/path owner@private.invalid private message body"
+        cases = (
+            ("server-start", "server-exited", "mailbox-server-start"),
+            ("x:Domain/set", "jmap-create-rejected", "mailbox-domain-create"),
+            ("x:Account/set", "invalid-id", "mailbox-account-create"),
+            ("session", "owner-account-binding", "mailbox-owner-session"),
+            ("Mailbox/set", "jmap-method-rejected", "mailbox-create"),
+            ("private-error", None, "mailbox-domain-create"),
+        )
+        for operation, code, phase in cases:
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as temporary:
+                private = Path(temporary) / "private"
+
+                def response(username, password, path, body=None, raw=False):
+                    if body is None:
+                        account = "different-account" if operation == "session" else "account"
+                        return {"primaryAccounts": {smoke.server.MAIL: account}, "accounts": {account: {}}}
+                    method = body["methodCalls"][0][0]
+                    if operation == "private-error":
+                        raise ValueError(private_detail)
+                    result = {"created": {"fixture": {"id": "account"}}}
+                    if method == operation:
+                        if method == "x:Domain/set":
+                            result = {"notCreated": {"fixture": {"type": "forbidden", "description": private_detail}}}
+                        elif method == "x:Account/set":
+                            result = {"created": {"fixture": {"id": "../private"}}}
+                        elif method == "Mailbox/set":
+                            return {"methodResponses": []}
+                    return {"methodResponses": [[method, result, "fixture"]]}
+
+                original_read = Path.read_text
+
+                def read_text(path, *args, **kwargs):
+                    return "header\n" if str(path) == "/proc/net/route" else original_read(path, *args, **kwargs)
+
+                with (
+                    patch.object(smoke, "PRIVATE", private),
+                    patch.dict(smoke.os.environ),
+                    patch.object(smoke.os, "geteuid", return_value=4100),
+                    patch.object(smoke.os, "readlink", return_value="guest-netns"),
+                    patch.object(smoke.socket, "if_nameindex", return_value=[(1, "lo")]),
+                    patch.object(Path, "read_text", autospec=True, side_effect=read_text),
+                    patch.object(smoke.server, "start_server", side_effect=(
+                        ValueError("server-exited") if operation == "server-start" else None)),
+                    patch.object(smoke.server, "http", side_effect=response),
+                    patch.object(smoke.subprocess, "Popen", side_effect=AssertionError("local app execution forbidden")),
+                ):
+                    self.assertEqual(smoke.guest("host-netns", smtp=True, inbox=True), 1)
+                receipt = json.loads((private.parent / "ui-restart.json").read_text())
+                self.assertEqual(receipt["phase"], phase)
+                if code is None:
+                    self.assertNotIn("error_code", receipt)
+                else:
+                    self.assertEqual(receipt["error_code"], code)
+                self.assertNotIn(private_detail, json.dumps(receipt))
+                self.assertFalse(receipt["success"])
+                self.assertTrue(receipt["process_groups_joined"])
+                self.assertTrue(receipt["private_data_removed"])
+
     def test_only_owned_outputs_are_writable_to_the_guest(self):
         args = smoke.namespace(Path("/example/work"), Path("/example/runtime"), "net:[1]")
         self.assertIn("--unshare-net", args)
