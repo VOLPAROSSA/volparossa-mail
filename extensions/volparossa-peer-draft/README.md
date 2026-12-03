@@ -34,6 +34,8 @@ this add-on’s exact extension ID.
    toolbar. The local host checks the saved sender and recipient against
    the owner's pairings before enabling **Send privately**. Review the
    displayed addresses and subject, then choose that action to send.
+   To open the review again after closing or reloading it, select the saved
+   draft and click the toolbar action again.
 3. When both providers confirm custody, the recipient can pick up the message
    once or keep checking the paired invitation automatically. [Configure reception](../../integration/peer-mail/README.md#pick-up-mail-for-one-paired-contact)
    To check an earlier choice or resume an unconfirmed send, reopen the same
