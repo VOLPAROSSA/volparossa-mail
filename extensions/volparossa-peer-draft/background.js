@@ -12,7 +12,7 @@ function draftIdentity(draft) {
   return {id: draft.id, folderId: draft.folder.id, headerMessageId: draft.headerMessageId};
 }
 
-async function openReview(selection, compose) {
+async function openReview(selection, compose, sourceWindowId) {
   const page = new URL(draftPage);
   if (compose) page.searchParams.set("compose", compose);
   let key;
@@ -23,8 +23,8 @@ async function openReview(selection, compose) {
     reviews.set(key, {selection, url: page.href, expiresAt: Date.now() + reviewLifetime, compose});
   }
   try {
-    const window = compose ? await browser.windows.create({type: "normal"}) : null;
-    return await browser.tabs.create(window ? {windowId: window.id, url: page.href} : {url: page.href});
+    const windowId = compose ? (await browser.windows.create({type: "normal"})).id : sourceWindowId;
+    return await browser.tabs.create({windowId, url: page.href});
   } catch (error) {
     reviews.delete(key);
     throw error;
@@ -32,10 +32,10 @@ async function openReview(selection, compose) {
 }
 
 browser.browserAction.onClicked.addListener(async tab => {
-  if (!Number.isSafeInteger(tab.id)) return;
+  if (!Number.isSafeInteger(tab.id) || !Number.isSafeInteger(tab.windowId)) return;
   const list = await browser.mailTabs.getSelectedMessages(tab.id).catch(() => null);
   const selection = list && !list.id && list.messages.length === 1 ? draftIdentity(list.messages[0]) : null;
-  return openReview(selection);
+  return openReview(selection, null, tab.windowId);
 });
 
 function rememberSavedDraft(tab, save) {

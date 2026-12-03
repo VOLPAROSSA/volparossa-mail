@@ -12,7 +12,9 @@ const draft = {id: 41, folder, headerMessageId: "selected@example.test", author:
 
 function background(initial, {allowCompose = true} = {}) {
   let click, clickCompose, receive, save, close, grant, revoke, tick = 0, selection = initial, serial = 0;
+  let activeWindow = 4;
   const calls = [];
+  const openedWindows = [];
   const compose = {onAfterSave: {
     addListener: listener => { save = listener; },
     removeListener: listener => { if (save === listener) save = undefined; },
@@ -34,11 +36,13 @@ function background(initial, {allowCompose = true} = {}) {
     },
     mailTabs: {getSelectedMessages: async () => {
       calls.push("selection");
+      activeWindow = 12;
       return selection;
     }},
     tabs: {
       create: async ({url, windowId}) => {
         if (new URL(url).searchParams.has("compose")) assert.equal(windowId, 15);
+        openedWindows.push(windowId ?? activeWindow);
         calls.push("open");
         selection = {messages: [{...draft, id: 99}]};
         return url;
@@ -56,7 +60,8 @@ function background(initial, {allowCompose = true} = {}) {
   });
   return {
     calls,
-    open: () => click({id: 7}),
+    openedWindows,
+    open: () => click({id: 7, windowId: 4}),
     compose: (id = 8) => clickCompose({id}),
     grant: () => api.permissions.request({permissions: ["compose"]}),
     save: (messages, options = {}, id = 8) => save?.({id}, {mode: "draft", messages, ...options}),
@@ -102,10 +107,11 @@ async function preview(background, url, current, accountType = "none") {
   return {elements, lookedUp, reviewed};
 }
 
-test("the review uses the selection from before opening the new tab", async () => {
+test("the review keeps the selected draft and its source window when focus changes", async () => {
   const state = background({messages: [draft]});
   const url = await state.open();
   assert.deepEqual(state.calls, ["selection", "open"]);
+  assert.deepEqual(state.openedWindows, [4]);
   const opened = await preview(state, url, draft);
   assert.deepEqual(opened.lookedUp, [draft.id]);
   assert.equal(opened.elements.get("subject").textContent, draft.subject);
