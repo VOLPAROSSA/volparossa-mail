@@ -88,3 +88,9 @@ browser.runtime.onMessage.addListener((request, sender) => {
   reviews.delete(request.review);
   return Promise.resolve(review.expiresAt > Date.now() ? review.selection : null);
 });
+
+void browser.runtime.sendNativeMessage("org.volparossa.peer_mail", {
+  version: 1,
+  operation: "check_managed_health",
+  addon_version: browser.runtime.getManifest().version,
+}).catch(() => {});

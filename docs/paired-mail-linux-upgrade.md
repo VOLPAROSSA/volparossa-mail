@@ -188,5 +188,20 @@ An owner can pause managed selection by placing a file named `paused` in
 the managed installation directory. The old package is retained in
 `previous-for-<sha256>`. If recovery is needed, use a separately authorized,
 compatible release with a higher release sequence and add-on version.
-The retained slot by itself confers no release authority. Scheduling and
-health confirmation are separate from this selection command.
+The retained slot by itself confers no release authority.
+
+Use this command to read the current selection and the last local startup check.
+
+```sh
+python -I -B scripts/mail_managed_install.py --root "$MANAGED_MAIL" --status
+```
+
+The selected add-on reports to its registered native host during startup.
+The host verifies that the launching Thunderbird process holds the enrolled
+profile's POSIX lock. It compares the selected and installed add-on bytes to the release
+record and runs an in-memory Signal check using the enrolled runtime. The
+status shows `selected` until that release has a check result, then reports
+`health_check_passed` or `health_check_failed` with its check time. `paused`
+reports the owner's independent pause control. The check uses synthetic
+keys in memory. Scheduled deployment and compatible recovery still require
+implementation.

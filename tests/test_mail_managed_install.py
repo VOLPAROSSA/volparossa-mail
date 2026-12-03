@@ -48,6 +48,8 @@ class ManagedFixture:
                 old.writestr(name, data)
         self.before = (self.current / installer.XPI_NAME).read_bytes()
         self.after = (self.prepared / installer.XPI_NAME).read_bytes()
+        self.addon_version = installer.check_update_xpi(self.after)
+        self.xpi_sha256 = hashlib.sha256(self.after).hexdigest()
         self.policy.write_text(json.dumps({"policies": {"ExtensionSettings": {installer.ADDON_ID: {
             "installation_mode": "normal_installed",
             "install_url": (self.current / installer.XPI_NAME).as_uri(),
@@ -90,7 +92,8 @@ class ManagedMail(unittest.TestCase):
         self.assertEqual((retained / installer.XPI_NAME).read_bytes(), self.fixture.before)
         self.assertEqual(self.fixture.registration.read_bytes(), self.fixture.original_registration)
         active = json.loads((self.fixture.current.parent / managed.RECORD).read_bytes())
-        self.assertEqual(active, {**self.fixture.release, "addon_version": "0.1.6"})
+        self.assertEqual(active, {**self.fixture.release, "addon_version": self.fixture.addon_version,
+                                  "xpi_sha256": self.fixture.xpi_sha256})
 
     def test_interrupted_exchange_can_be_retried_without_replacing_the_old_package_early(self):
         with patch.object(managed, "exchange", side_effect=OSError("interrupted switch")):
@@ -175,6 +178,27 @@ with open(sys.argv[1], "w") as lock:
             self.fixture.activate()
         self.assertEqual((self.fixture.current / installer.XPI_NAME).read_bytes(), self.fixture.before)
 
+    def test_status_accepts_only_the_health_result_of_the_active_release(self):
+        root = self.fixture.root
+        self.assertEqual(managed.observed_status(root), {"state": "enrolled", "paused": False})
+        self.fixture.activate()
+        self.assertEqual(managed.observed_status(root)["state"], "selected")
+        (root / "paused").touch()
+        report = root / "current" / managed.HEALTH
+        receipt = {"release_sha256": self.fixture.release["sha256"], "xpi_sha256": self.fixture.xpi_sha256,
+                   "addon_version": self.fixture.addon_version, "result": "passed", "checked_at_unix": 10}
+        installer.write_record(report, json.dumps(receipt).encode(), replace=False)
+        self.assertEqual(managed.observed_status(root), {"state": "health_check_passed", "paused": True,
+                         "release_sha256": receipt["release_sha256"], "addon_version": self.fixture.addon_version,
+                         "checked_at_unix": receipt["checked_at_unix"], "xpi_sha256": self.fixture.xpi_sha256})
+        receipt["result"] = "failed"
+        installer.write_record(report, json.dumps(receipt).encode(), replace=True)
+        self.assertEqual(managed.observed_status(root)["state"], "health_check_failed")
+        receipt["xpi_sha256"] = "a" * 64
+        installer.write_record(report, json.dumps(receipt).encode(), replace=True)
+        with self.assertRaisesRegex(ValueError, "invalid health receipt"):
+            managed.observed_status(root)
+
     def test_same_version_enrollment_requires_the_exact_installed_package(self):
         xpi = self.fixture.current / installer.XPI_NAME
         xpi.unlink()
@@ -183,5 +207,16 @@ with open(sys.argv[1], "w") as lock:
         self.fixture.activate()
         self.fixture.activate()
         active = json.loads((self.fixture.current.parent / managed.RECORD).read_bytes())
-        self.assertEqual(active, {**self.fixture.release, "addon_version": "0.1.6", "baseline": True})
+        self.assertEqual(active, {**self.fixture.release, "addon_version": self.fixture.addon_version,
+                                  "xpi_sha256": self.fixture.xpi_sha256, "baseline": True})
         self.assertFalse((self.fixture.root / ("previous-for-" + self.fixture.release["sha256"])).exists())
+
+    def test_retry_backfills_a_legacy_active_record_after_verifying_its_package(self):
+        self.fixture.activate()
+        active = self.fixture.current.parent / managed.RECORD
+        release = json.loads(active.read_bytes())
+        saved = release.pop("xpi_sha256")
+        installer.write_record(active, json.dumps(release).encode(), replace=True)
+        self.assertEqual(managed.observed_status(self.fixture.root)["state"], "selected")
+        self.fixture.activate()
+        self.assertEqual(json.loads(active.read_bytes()), {**release, "xpi_sha256": saved})
