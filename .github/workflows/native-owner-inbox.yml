@@ -280,6 +280,7 @@ jobs:
           done
           jq -e '
             .edited_and_saved_in_composer and .reviewed_saved_draft_from_compose_toolbar
+            and .send_opened_preferred_review and .ordinary_smtp.allowed_ordinary_once
             and .filelink_refused_before_custody
             and .unpaired_recipient_refused_in_review
             and .retained_delivery_confirmed_without_a_duplicate

@@ -169,6 +169,14 @@ def choose(owner, raw):
     return str(profile), entry['peer_bundle_sha256'], entry['core_owner_key'], invitation, json.dumps(cfg)
 
 
+def classify(owner: Path, envelope: bytes) -> dict[str, str]:
+    if not os.path.lexists(owner):
+        raise Ordinary('no_trusted_recipient')
+    private(owner, directory=True)
+    choose(owner, envelope)
+    return {'status': 'prefer_paired'}
+
+
 def review(owner, operation, raw):
     owner = owner.absolute()
     require(HEX.fullmatch(operation))
@@ -312,8 +320,12 @@ def main():
     source.add_argument('--stdin',action='store_true',help='read the complete RFC 5322 message as binary stdin')
     source.add_argument('--resume',action='store_true')
     source.add_argument('--review',action='store_true',help='check the explicitly selected draft without writing or sending')
+    source.add_argument('--classify',action='store_true',help='check a compose envelope without reading or sending mail')
     args=parser.parse_args()
     try:
+        if args.classify:
+            print(json.dumps(classify(args.owner, selected_bytes(sys.stdin.buffer))))
+            return 0
         if args.review:
             print(json.dumps(review(args.owner, args.id, selected_bytes(sys.stdin.buffer))))
             return 0

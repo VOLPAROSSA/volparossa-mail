@@ -23,7 +23,7 @@ python3 -B packaging/mail_debian.py --build \
   --thunderbird-archive "$INPUT/thunderbird.tar.xz" \
   --node-archive "$INPUT/node.tar.xz" \
   --npm-archives "$INPUT/npm" \
-  --output "$OUTPUT/volparossa-mail_0.1.7-4_amd64.deb" \
+  --output "$OUTPUT/volparossa-mail_0.1.8-4_amd64.deb" \
   --source-date-epoch "$SOURCE_DATE_EPOCH"
 ```
 

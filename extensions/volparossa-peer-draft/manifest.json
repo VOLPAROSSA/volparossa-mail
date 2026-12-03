@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "VOLPAROSSA peer mail",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Send a selected local Thunderbird draft to a paired VOLPAROSSA contact.",
   "browser_specific_settings": {
     "gecko": {
@@ -12,7 +12,8 @@
   "permissions": [
     "messagesRead",
     "accountsRead",
-    "nativeMessaging"
+    "nativeMessaging",
+    "storage"
   ],
   "optional_permissions": ["compose"],
   "browser_action": {
@@ -27,6 +28,7 @@
   "content_security_policy": "default-src 'none'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'",
   "background": {
     "scripts": [
+      "local-draft.js",
       "background.js"
     ]
   }

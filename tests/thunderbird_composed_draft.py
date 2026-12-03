@@ -87,8 +87,7 @@ return AddonManager.getAddonByID(arguments[0]).then(addon => {
 """
 
 
-def send_in_composer(driver, screen, addon, port, recipient):
-    driver.chrome(ORDINARY_COMPOSE, addon, port, recipient, SMTP_SUBJECT, SMTP_BODY)
+def press_send(driver, screen, subject):
     coords = wait_for(lambda: driver.chrome("""
         const w=Services.wm.getMostRecentWindow("msgcompose");
         const button=w?.document.getElementById("button-send");
@@ -96,8 +95,20 @@ def send_in_composer(driver, screen, addon, port, recipient):
         const r=button.getBoundingClientRect();
         return r.width && [(w.mozInnerScreenX+r.x+r.width/2)*w.devicePixelRatio,
                            (w.mozInnerScreenY+r.y+r.height/2)*w.devicePixelRatio];
-    """, SMTP_SUBJECT), 20)
+    """, subject), 20)
     screen.click(*coords)
+
+
+def send_in_composer(driver, screen, addon, port, recipient, *, ordinary_override=False):
+    driver.chrome(ORDINARY_COMPOSE, addon, port, recipient, SMTP_SUBJECT, SMTP_BODY)
+    press_send(driver, screen, SMTP_SUBJECT)
+    if ordinary_override:
+        wait_compose_review(driver, "preferred")
+        wait_for(lambda: compose_review_page(driver, 'return !document.querySelector("#ordinary").hidden'))
+        screen.click(*compose_review_page(driver, CENTER, "#ordinary"))
+        wait_for(lambda: compose_review_page(driver, 'return document.querySelector("#ordinary").hidden'))
+        close_compose_review(driver)
+        press_send(driver, screen, SMTP_SUBJECT)
     wait_for(lambda: driver.chrome('return !Services.wm.getMostRecentWindow("msgcompose")'), 30)
 
 
@@ -133,7 +144,7 @@ def close_compose_review(driver):
     driver.chrome(REVIEW_WINDOW + COMPOSE_WINDOW + "review.close(); w.focus();")
 
 
-def allow_compose_review(driver, screen, observe_permission=None):
+def allow_compose_review(driver, screen, observe_permission=None, *, prefer_paired=False):
     click_compose_review(driver, screen)
     wait_compose_review(driver, "permission")
     wait_for(lambda: compose_review_page(driver, 'return document.getElementById("send").textContent') == "Allow compose access")
@@ -154,13 +165,17 @@ def allow_compose_review(driver, screen, observe_permission=None):
     screen.click(*allow)
     wait_for(lambda: compose_review_page(driver, 'return document.getElementById("status").textContent') == COMPOSE_REVIEW_WAIT)
     assert compose_review_page(driver, 'return document.getElementById("send").hidden')
+    if prefer_paired:
+        wait_for(lambda: compose_review_page(driver, 'return !document.querySelector("#prefer-paired").disabled'))
+        screen.click(*compose_review_page(driver, CENTER, "#prefer-paired"))
+        wait_for(lambda: compose_review_page(driver, 'const p=document.querySelector("#prefer-paired"); return p.checked && !p.disabled'))
     close_compose_review(driver)
 
 
-def save_in_composer(driver, screen, attachment):
+def save_in_composer(driver, screen, attachment, *, prefer_paired=False):
     uri = driver.chrome(COMPOSE, str(attachment))
     expected_drafts = driver.chrome(FOLDER + "return folder.getTotalMessages(false)") + 1
-    allow_compose_review(driver, screen)
+    allow_compose_review(driver, screen, prefer_paired=prefer_paired)
     wait_for(lambda: driver.chrome(COMPOSE_WINDOW + """
         const field=w?.document.getElementById("msgSubject");
         if (field?.value!=="Private peer acceptanc" || Services.focus.activeWindow!==w) return false;
@@ -181,6 +196,13 @@ def save_in_composer(driver, screen, attachment):
     assert compose_review_page(driver, 'return !document.getElementById("saved-version").hidden && '
                                'document.getElementById("saved-version").textContent===arguments[0]', SAVED_VERSION)
     close_compose_review(driver)
+    if prefer_paired:
+        press_send(driver, screen, "Private peer acceptance")
+        wait_compose_review(driver, "preferred")
+        wait_for(lambda: compose_review_page(driver, 'return !document.querySelector("#send").disabled'))
+        assert compose_review_page(driver, 'return document.querySelector("#subject").textContent') == "Private peer acceptance"
+        assert driver.chrome(COMPOSE_WINDOW + 'return !!w')
+        close_compose_review(driver)
     screen.key("Control_L", True)
     screen.press("w")
     screen.key("Control_L", False)
