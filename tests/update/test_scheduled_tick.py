@@ -6,9 +6,12 @@ import json
 import os
 from pathlib import Path
 import select
+import socket
+import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -139,6 +142,64 @@ class ScheduledTick(unittest.TestCase):
             self.assertEqual(self.invoke(), (1, {"state": "failed"}))
             stage.assert_not_called()
         self.assertEqual(json.loads((self.state / "last-attempt.json").read_bytes()), {"state": "failed"})
+
+    def test_owner_private_unix_socket_is_accepted(self):
+        path = self.root / "core.sock"
+        with socket.socket(socket.AF_UNIX) as control:
+            control.bind(str(path))
+            path.chmod(0o600)
+            scheduled.selected_control_socket(path)
+            path.chmod(0o666)
+            with self.assertRaises(ValueError):
+                scheduled.selected_control_socket(path)
+
+    def test_only_the_packaged_agent_with_operator_access_and_protected_parents_is_accepted(self):
+        agent, operators = 321, 322
+        path = Path("/run/volparossa/control/agent.sock")
+
+        def metadata(mode, uid=0, gid=0):
+            return SimpleNamespace(st_mode=mode, st_uid=uid, st_gid=gid)
+
+        installed = {
+            Path("/"): metadata(stat.S_IFDIR | 0o755),
+            Path("/run"): metadata(stat.S_IFDIR | 0o755),
+            path.parent.parent: metadata(stat.S_IFDIR | 0o750, 0, agent),
+            path.parent: metadata(stat.S_IFDIR | 0o750, agent, operators),
+            path: metadata(stat.S_IFSOCK | 0o660, agent, operators),
+        }
+        cases = (
+            ("packaged", {}, [operators], 500, True),
+            ("agent-owned protected ancestor", {path.parent.parent: metadata(stat.S_IFDIR | 0o750, agent, agent)},
+             [operators], 500, True),
+            ("primary operator group", {}, [], operators, True),
+            ("no operator membership", {}, [], 500, False),
+            ("unexpected socket owner", {path: metadata(stat.S_IFSOCK | 0o660, 350, operators)},
+             [operators], 500, False),
+            ("unexpected socket group", {path: metadata(stat.S_IFSOCK | 0o660, agent, 350)},
+             [operators], 500, False),
+            ("group can replace the socket", {path.parent: metadata(stat.S_IFDIR | 0o770, agent, operators)},
+             [operators], 500, False),
+            ("different parent group", {path.parent: metadata(stat.S_IFDIR | 0o750, agent, 350)},
+             [operators], 500, False),
+            ("writable ancestor", {Path("/run"): metadata(stat.S_IFDIR | 0o775)}, [operators], 500, False),
+            ("foreign-owned ancestor", {Path("/run"): metadata(stat.S_IFDIR | 0o755, 350)}, [operators], 500, False),
+            ("linked ancestor", {Path("/run"): metadata(stat.S_IFLNK | 0o777)}, [operators], 500, False),
+        )
+        for label, overrides, groups, primary, accepted in cases:
+            with (
+                self.subTest(case=label),
+                patch.object(Path, "lstat", autospec=True, side_effect=(installed | overrides).__getitem__),
+                patch.object(scheduled.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=agent)),
+                patch.object(scheduled.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=operators)),
+                patch.object(os, "getuid", return_value=500),
+                patch.object(os, "getegid", return_value=primary),
+                patch.object(os, "getgroups", return_value=groups),
+            ):
+                if accepted:
+                    scheduled.selected_control_socket(path)
+                else:
+                    with self.assertRaises(ValueError):
+                        scheduled.selected_control_socket(path)
 
     def test_concurrent_tick_does_not_fetch_or_overwrite_the_running_attempt(self):
         self.state.mkdir(mode=0o700)
