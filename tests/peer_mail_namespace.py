@@ -81,6 +81,11 @@ def run(args):
         guest = "thunderbird_peer_draft_guest.py" if draft else "peer_mail_guest.py"
         for source, dest in mounts:
             cmd.extend(("--ro-bind", str(source), dest))
+        if args.managed_upgrade:
+            policy = tmp / "thunderbird/distribution"
+            policy.mkdir(mode=0o700, exist_ok=True)
+            assert not policy.is_symlink() and not (policy / "policies.json").exists()
+            cmd.extend(("--bind", str(policy), "/opt/thunderbird/distribution"))
         if not args.compose_review:
             cmd.extend(("--bind", str(store), "/var/lib/volparossa-mail"))
         cmd.extend(("--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
@@ -89,6 +94,8 @@ def run(args):
             cmd.append("--compose-review")
             if args.upgrade_from:
                 cmd.append("--upgrade")
+            if args.managed_upgrade:
+                cmd.append("--managed-upgrade")
         elif args.compose:
             cmd.append("--compose")
         timeout = 150 if args.upgrade_from else 100 if args.compose_review else 360 if args.compose else 300
@@ -100,6 +107,9 @@ def run(args):
                        ("saved_local_review", "returned_to_main_review", "unpaired_send_disabled"))
             if args.upgrade_from:
                 assert receipt["upgrade_and_rollback_preserved_draft"] is True
+            if args.managed_upgrade:
+                assert receipt["policy_installed_exact_xpi"] is True
+                assert receipt["policy_restored_exact_xpi"] is True
             return receipt
         if draft:
             assert receipt["native_toolbar_and_send_clicked"] and receipt["fetched_messages"] == 1
@@ -125,6 +135,7 @@ if __name__ == "__main__":
     kind.add_argument("--compose-review", action="store_true", help="check the native compose and saved draft reviews")
     parser.add_argument("--bundle-root", type=Path, help="unpacked Linux bundle with locked npm dependencies")
     parser.add_argument("--upgrade-from", type=Path, help="unpacked released Linux bundle used by the compose review")
+    parser.add_argument("--managed-upgrade", action="store_true", help="use Thunderbird's local ExtensionSettings policy")
     for name in ("node", "thunderbird-archive", "xvfb"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--stalwart", type=Path)
@@ -134,4 +145,6 @@ if __name__ == "__main__":
         parser.error("--stalwart and --core-dir are required for delivery trials")
     if args.upgrade_from and (not args.compose_review or not args.bundle_root):
         parser.error("--upgrade-from requires --compose-review and --bundle-root")
+    if args.managed_upgrade and not args.upgrade_from:
+        parser.error("--managed-upgrade requires --upgrade-from")
     print(json.dumps(run(args), sort_keys=True))
