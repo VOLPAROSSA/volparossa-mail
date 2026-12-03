@@ -60,11 +60,12 @@ configuration, data and cache directories for the application.
 The native host registration uses that application HOME and the packaged Node
 executable.
 
-The prepared profile enables `toolkit.policies.perUserDir`. The pinned Gecko
-implementation reads its local extension policy from
-`/run/user/UID/thunderbird/policies.json`. A differing existing runtime policy
-stops preparation. Repeated preparation and recovery after interruption reuse
-the recorded profile and exact native registration.
+The private Thunderbird distribution supplies `distribution/policies.json` with
+the paired XPI's installed file URL. Enrollment verifies this package-owned
+policy before preparing the profile. The private runtime locks
+`toolkit.policies.perUserDir` off so existing profiles also use the distribution
+policy under automation. Existing profile preferences and legacy runtime policy
+files are preserved. Thunderbird gives an administrator's system policy precedence.
 [Pinned policy implementation](https://hg.mozilla.org/releases/mozilla-release/raw-file/b00bde68873aedb80bea5c3ff8eba8344b50d3b4/toolkit/components/enterprisepolicies/EnterprisePoliciesParent.sys.mjs)
 
 To prepare the enrollment separately from application startup, use

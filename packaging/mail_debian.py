@@ -22,6 +22,7 @@ HERE: Final = Path(__file__).resolve().parent
 ROOT: Final = HERE.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(HERE))
+from mail_first_launch import paired_policy
 from peer_draft_install import BUNDLE_FILES, HOST_MEMBER, XPI_NAME, package, update_members
 from debian import debian_staging, publish_debian, write_control
 from verified_archives import PackageInputError, copy_node, extract_archive, verified_archive
@@ -118,7 +119,11 @@ def stage_payload(inputs: PackageInputs, staging: Path) -> str:
         extract_archive(source, runtime / "thunderbird", "thunderbird")
     if hashlib.sha256((runtime / "thunderbird/thunderbird").read_bytes()).hexdigest() != thunderbird["launcher_sha256"]:
         raise PackageInputError("thunderbird_launcher_differs")
-    shutil.copyfile(HERE / "volparossa-no-ai.js", runtime / "thunderbird/defaults/pref/volparossa-no-ai.js")
+    distribution = runtime / "thunderbird/distribution"
+    distribution.mkdir(mode=0o755, exist_ok=True)
+    with (distribution / "policies.json").open("xb") as policy:
+        policy.write(paired_policy(Path("/") / app.relative_to(staging)))
+    shutil.copyfile(HERE / "volparossa-mail.js", runtime / "thunderbird/defaults/pref/volparossa-mail.js")
     node = json.loads((HERE / "node-linux-x64.json").read_bytes())
     with verified_archive(inputs.node, ("sha256", node["sha256"]), node["bytes"]) as source:
         copy_node(source, runtime / "node")

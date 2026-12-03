@@ -35,7 +35,7 @@ on:
       - 'extensions/volparossa-mail-host/jmap.mjs'
       - 'tests/test_debian_package.py'
       - 'packaging/thunderbird-linux-x64.json'
-      - 'packaging/volparossa-no-ai.js'
+      - 'packaging/volparossa-mail.js'
       - 'third_party/MPL-2.0.txt'
 
 permissions:
