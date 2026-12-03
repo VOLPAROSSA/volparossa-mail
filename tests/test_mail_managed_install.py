@@ -71,6 +71,37 @@ class ManagedFixture:
             self.root, self.archive, self.prepared, self.release,
         )
 
+    def candidate(self, version):
+        xpi = self.archive.parent / f"candidate-{version}.xpi"
+        with zipfile.ZipFile(self.prepared / installer.XPI_NAME) as source, zipfile.ZipFile(xpi, "x") as output:
+            for entry in source.infolist():
+                content = source.read(entry)
+                if entry.filename == "manifest.json":
+                    content = json.dumps({**json.loads(content), "version": version}).encode()
+                output.writestr(entry, content)
+        archive = xpi.with_suffix(".tar.gz")
+        sources = {name: installer.ROOT / name for name in installer.BUNDLE_FILES}
+        installer.write_bundle(archive, {**sources, installer.XPI_NAME: xpi}, installer.HOST)
+        return archive
+
+    def select(self, archive, sequence, **metadata):
+        contents = archive.read_bytes()
+        release = {**self.release, "sequence": sequence, "sha256": hashlib.sha256(contents).hexdigest(),
+                   "length": len(contents), **metadata}
+        prepared = self.prepared.parent / release["sha256"]
+        installer.prepare_verified_bundle(archive, prepared, release["sha256"], release["length"])
+        managed.activate_verified_bundle(self.root, archive, prepared, release)
+        return release
+
+    def record_health(self, result):
+        active = self.current.parent
+        release = json.loads((active / managed.RECORD).read_bytes())
+        receipt = {"release_sha256": release["sha256"], "xpi_sha256": release["xpi_sha256"],
+                   "addon_version": release["addon_version"], "result": result, "checked_at_unix": 10}
+        path = active / managed.HEALTH
+        installer.write_record(path, json.dumps(receipt).encode(), replace=True)
+        return path.read_bytes()
+
 
 class ManagedMail(unittest.TestCase):
     def setUp(self):
@@ -220,3 +251,64 @@ with open(sys.argv[1], "w") as lock:
         self.assertEqual(managed.observed_status(self.fixture.root)["state"], "selected")
         self.fixture.activate()
         self.assertEqual(json.loads(active.read_bytes()), {**release, "xpi_sha256": saved})
+
+    def test_only_a_health_checked_release_can_advance_normally(self):
+        site = self.fixture
+        site.activate()
+        offered = site.candidate("0.1.8")
+        with self.assertRaisesRegex(ValueError, "has not passed its health check"):
+            site.select(offered, 3)
+        site.record_health("failed")
+        with self.assertRaisesRegex(ValueError, "has not passed its health check"):
+            site.select(offered, 3)
+        self.assertEqual((site.current / installer.XPI_NAME).read_bytes(), site.after)
+        site.record_health("passed")
+        release = site.select(offered, 3)
+        self.assertEqual(managed.observed_status(site.root)["release_sha256"], release["sha256"])
+        self.assertEqual(managed.observed_status(site.root)["state"], "selected")
+
+    def test_recovery_is_scoped_to_the_failed_release_and_can_be_retried(self):
+        site = self.fixture
+        site.activate()
+        repair = site.candidate("0.1.8")
+        previous = site.release["sha256"]
+        with self.assertRaisesRegex(ValueError, "has no failed health check"):
+            site.select(repair, 3, recovery_for=previous)
+        site.record_health("passed")
+        with self.assertRaisesRegex(ValueError, "has no failed health check"):
+            site.select(repair, 3, recovery_for=previous)
+        first_health = site.record_health("failed")
+        with self.assertRaisesRegex(ValueError, "does not match the selected Mail release"):
+            site.select(repair, 3, recovery_for="a" * 64)
+        with self.assertRaisesRegex(ValueError, "higher release sequence and add-on version"):
+            site.select(repair, 2, recovery_for=previous)
+        with self.assertRaisesRegex(ValueError, "higher release sequence and add-on version"):
+            site.select(site.candidate("0.1.6"), 3, recovery_for=previous)
+        pause = site.root / "paused"
+        pause.touch()
+        with self.assertRaisesRegex(ValueError, "activation is paused"):
+            site.select(repair, 3, recovery_for=previous)
+        pause.unlink()
+        self.assertEqual(managed.observed_status(site.root)["state"], "health_check_failed")
+        self.assertEqual((site.current / installer.XPI_NAME).read_bytes(), site.after)
+        release = site.select(repair, 3, recovery_for=previous)
+        self.assertEqual(site.select(repair, 3, recovery_for=previous), release)
+        failed = site.root / ("previous-for-" + release["sha256"])
+        self.assertEqual((failed / managed.HEALTH).read_bytes(), first_health)
+        self.assertEqual((failed / "package" / installer.XPI_NAME).read_bytes(), site.after)
+        status = managed.observed_status(site.root)
+        self.assertEqual(status["recovery_for"], previous)
+        self.assertEqual(status["state"], "selected")
+
+    def test_signed_recovery_can_replace_a_failed_package_with_corrupt_addon_bytes(self):
+        site = self.fixture
+        site.activate()
+        previous = site.release["sha256"]
+        site.record_health("failed")
+        active_xpi = site.current / installer.XPI_NAME
+        active_xpi.unlink()
+        active_xpi.write_bytes(b"corrupt selected add-on")
+        release = site.select(site.candidate("0.1.8"), 3, recovery_for=previous)
+        self.assertEqual(installer.check_update_xpi(active_xpi.read_bytes()), "0.1.8")
+        failed = site.root / ("previous-for-" + release["sha256"]) / "package" / installer.XPI_NAME
+        self.assertEqual(failed.read_bytes(), b"corrupt selected add-on")

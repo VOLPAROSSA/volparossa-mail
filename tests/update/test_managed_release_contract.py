@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 import unittest
 
+from securesystemslib.signer import CryptoSigner
+from tuf.api import exceptions
 from tuf.api.metadata import TargetFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
@@ -48,3 +50,49 @@ class ManagedReleaseContract(unittest.TestCase):
         self.assertEqual(json.loads((state / "staged.json").read_bytes()), record)
         self.assertEqual((site.current / XPI_NAME).read_bytes(), site.after)
         self.assertEqual(site.registration.read_bytes(), site.original_registration)
+
+    def test_signed_recovery_requires_an_exact_digest_and_managed_authority(self):
+        source, core = "b" * 40, "a" * 40
+        target = TargetFile.from_data(TARGET, b"synthetic recovery bytes", ["sha256"])
+        custom = dict(sequence=3, source_revision=source, core_revision=core, recovery_for="c" * 64)
+        target.unrecognized_fields["custom"] = custom
+        with self.assertRaisesRegex(ReleaseError, "invalid managed Mail recovery authority"):
+            signed_release(target, core)
+        custom["managed_protocol"] = 1
+        self.assertEqual(signed_release(target, core)["recovery_for"], "c" * 64)
+        for invalid in (None, True, "C" * 64, "c" * 63, target.hashes["sha256"]):
+            with self.subTest(invalid=invalid):
+                custom["recovery_for"] = invalid
+                with self.assertRaisesRegex(ReleaseError, "invalid managed Mail recovery authority"):
+                    signed_release(target, core)
+
+    def test_only_the_enrolled_authority_can_recover_the_current_failure(self):
+        site = ManagedFixture(self.enterContext(ExitStack()))
+        feed = MailFeedFixture(site.root.parent, site.release["source_revision"], site.release["core_revision"])
+        state = site.root.parent / "update"
+
+        def select():
+            return stage_update(feed.bootstrap, feed.feed, state, feed.core, 1, managed=site.root)
+
+        feed.publish(1, 2, site.archive.read_bytes(), managed_protocol=1)
+        previous = select()
+        evidence = site.record_health("failed")
+        archive = site.candidate("0.1.8").read_bytes()
+        signed_for = previous["sha256"]
+        feed.publish(2, 3, archive, managed_protocol=1, recovery_for=signed_for,
+                     target_signer=CryptoSigner.generate_ed25519())
+        with self.assertRaises(exceptions.RepositoryError):
+            select()
+        self.assertEqual(json.loads((state / "staged.json").read_bytes()), previous)
+        feed.publish(3, 3, archive, managed_protocol=1, recovery_for="a" * 64)
+        with self.assertRaisesRegex(ValueError, "does not match the selected Mail release"):
+            select()
+        self.assertEqual((site.current / XPI_NAME).read_bytes(), site.after)
+        feed.publish(4, 4, archive, managed_protocol=1, recovery_for=signed_for)
+        recovered = select()
+        self.assertEqual(recovered["recovery_for"], signed_for)
+        self.assertEqual((site.root / ("previous-for-" + recovered["sha256"]) / "health.json").read_bytes(), evidence)
+        feed.publish(5, 3, archive, managed_protocol=1, recovery_for=signed_for)
+        with self.assertRaisesRegex(ReleaseError, "older or reused a sequence"):
+            select()
+        self.assertEqual(json.loads((state / "staged.json").read_bytes()), recovered)
