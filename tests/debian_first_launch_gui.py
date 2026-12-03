@@ -91,9 +91,6 @@ def exercise(profile: Path) -> None:
             finally:
                 screen.x.XCloseDisplay(screen.display)
             print("Focused a visible X11 window owned by the packaged Thunderbird process.", flush=True)
-            screenshot = Path("/evidence/first-launch.png")
-            subprocess.run(["scrot", screenshot], check=True, timeout=10)
-            screenshot.chmod(0o644)
             wait_for(lambda: active_addon(profile, manifest["version"]), 45)
             installed = profile / "extensions" / f"{ADDON}.xpi"
             assert installed.read_bytes() == XPI.read_bytes()
@@ -101,8 +98,12 @@ def exercise(profile: Path) -> None:
             print(f"Paired add-on active, version {manifest['version']}, XPI SHA-256 "
                   f"{hashlib.sha256(installed.read_bytes()).hexdigest()}.", flush=True)
             verify_registration(profile)
+            screenshot = Path("/evidence/first-launch.png")
+            subprocess.run(["scrot", screenshot], check=True, timeout=10)
+            screenshot.chmod(0o644)
         except (AssertionError, OSError, RuntimeError, subprocess.SubprocessError):
-            errors.seek(max(0, errors.seek(0, os.SEEK_END) - 4096))
+            log_end = errors.seek(0, os.SEEK_END)
+            errors.seek(max(0, log_end - 4096))
             print(errors.read(4096).decode("utf-8", errors="replace"), file=sys.stderr, flush=True)
             raise
         finally:

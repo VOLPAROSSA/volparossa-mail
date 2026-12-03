@@ -2,8 +2,6 @@ name: Mail Debian candidate
 
 on:
   workflow_dispatch:
-  push:
-    branches: [trial/mail-first-launch-debian]
   pull_request:
     branches: [main]
     paths:
