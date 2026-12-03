@@ -115,7 +115,10 @@ def launched(args):
 
 def manager_active(manager):
     assert manager.poll() is None
-    status = subprocess.check_output(["xprop", "-root", "_NET_SUPPORTING_WM_CHECK"], timeout=3)
+    try:
+        status = subprocess.check_output(["xprop", "-root", "_NET_SUPPORTING_WM_CHECK"], timeout=3)
+    except subprocess.TimeoutExpired:
+        return False
     return b"window id # 0x" in status
 
 
