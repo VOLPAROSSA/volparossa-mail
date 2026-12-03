@@ -2,13 +2,15 @@
 """Exercise the installed Stalwart service with a fictional owner in its private network."""
 
 import hashlib
-import grp
+import imaplib
 import json
 import os
 from pathlib import Path
+import pwd
 import secrets
 import smtplib
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -18,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import smoke_stalwart as server
 import stalwart_owner_smtp as smtp
 from smoke_stalwart import require
+from owner_imaps import issue
 
 STATE = Path("/var/lib/volparossa-mail")
 LIB = Path("/usr/local/libexec/volparossa-mail")
@@ -41,6 +44,12 @@ def bootstrap(packaged=False):
     owner, password = "owner@volparossa.test", secrets.token_urlsafe(32)
     command = (["/usr/bin/volparossa-mail-owner", "init", owner] if packaged
                else [sys.executable, "-B", LIB / "initialize-owner.py", owner])
+    if packaged:
+        account = pwd.getpwnam("volparossa-mail")
+        certificate, key = issue(OWNER.parent, "local", "127.0.0.1")
+        certificate.chmod(0o644)
+        os.chown(key, account.pw_uid, account.pw_gid)
+        command.extend(["--imap-cert", certificate, "--imap-key", key])
     supplied = (password + "\n").encode()
     first = subprocess.run(command, input=supplied, capture_output=True, timeout=100, check=True)
     require(first.stdout == b"Owner mailbox ready for the VOLPAROSSA Mail service.\n",
@@ -56,11 +65,27 @@ def bootstrap(packaged=False):
             and (db.stat().st_ino, hashlib.sha256(db.read_bytes()).digest()) == before, "setup replaced an existing mailbox")
     server.write_json(OWNER, {"owner": owner, "password": password})
     if packaged:
-        os.chown(OWNER, 0, grp.getgrnam("volparossa-mail").gr_gid)
+        key.unlink()
+        os.chown(OWNER, 0, account.pw_gid)
         OWNER.chmod(0o640)
 
 
-def observe(operation):
+def check_packaged_imap(owner, password):
+    try:
+        with imaplib.IMAP4_SSL("127.0.0.1", 2993, ssl_context=ssl.create_default_context(), timeout=8):
+            raise ValueError("untrusted owner certificate accepted")
+    except ssl.SSLCertVerificationError:
+        pass
+    context = ssl.create_default_context(cafile=str(OWNER.with_name("local.crt")))
+    with imaplib.IMAP4_SSL("127.0.0.1", 2993, ssl_context=context, timeout=8) as client:
+        client.authenticate("PLAIN", lambda _: b"\0" + owner.encode() + b"\0" + password.encode())
+        require(client.select("INBOX", readonly=True) == ("OK", [b"1"]), "expected one IMAP Inbox item")
+        result, parts = client.fetch("1", "(BODY.PEEK[])")
+        require(result == "OK" and any(isinstance(part, tuple) and part[1].endswith(smtp.MESSAGE) for part in parts),
+                "original MIME differed over IMAP TLS")
+
+
+def observe(operation, packaged=False):
     details = json.loads(OWNER.read_bytes())
     owner, password = details["owner"], details["password"]
     session = wait_ready(owner, password)
@@ -90,9 +115,13 @@ def observe(operation):
     require(len(ids) == 1, "expected one delivered message")
     size, digest = smtp.inbox_message(owner, password, account, ids[0])
     db = (STATE / "store.sqlite").stat()
-    print(json.dumps({"email_id": ids[0], "received_bytes": size, "received_sha256": digest.hex(),
-                      "original_bytes": len(smtp.MESSAGE), "original_sha256": hashlib.sha256(smtp.MESSAGE).hexdigest(),
-                      "database_inode": db.st_ino, "database_device": db.st_dev}))
+    receipt = {"email_id": ids[0], "received_bytes": size, "received_sha256": digest.hex(),
+               "original_bytes": len(smtp.MESSAGE), "original_sha256": hashlib.sha256(smtp.MESSAGE).hexdigest(),
+               "database_inode": db.st_ino, "database_device": db.st_dev}
+    if packaged:
+        check_packaged_imap(owner, password)
+        receipt.update(imap_tls_same_message=True, untrusted_imap_certificate_rejected=True)
+    print(json.dumps(receipt))
 
 
 if __name__ == "__main__":
@@ -112,4 +141,4 @@ if __name__ == "__main__":
             bootstrap()
         else:
             require(mode in ("deliver", "read"), "unknown operation")
-            observe(mode)
+            observe(mode, packaged=packaged)

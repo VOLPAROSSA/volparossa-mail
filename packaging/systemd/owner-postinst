@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+set -eu
+
+if [ "$1" = configure ]; then
+    systemd-sysusers /usr/lib/sysusers.d/volparossa-mail.conf
+fi

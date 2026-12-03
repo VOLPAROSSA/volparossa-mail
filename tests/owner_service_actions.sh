@@ -62,7 +62,7 @@ else
   verify_unit=$unit
 fi
 sudo install -m 0644 scripts/{smoke_stalwart,stalwart_owner_smtp}.py "$fixture/scripts/"
-sudo install -m 0644 tests/owner_service_guest.py "$fixture/tests/"
+sudo install -m 0644 tests/{owner_service_guest,owner_imaps}.py "$fixture/tests/"
 printf '[Service]\nPrivateNetwork=yes\nEnvironment=STALWART_HOSTNAME=mail.volparossa.test\n' |
   sudo tee "$drop_in/disposable.conf" >/dev/null
 sudo systemctl daemon-reload
@@ -77,6 +77,7 @@ sudo systemctl start volparossa-mail
 guest=/usr/bin/python3
 probe="$fixture/tests/owner_service_guest.py"
 if [[ -n "$package" ]]; then
+  sudo /var/lib/dpkg/info/volparossa-mail-owner.postinst configure
   sudo "$guest" -B "$probe" package-bootstrap "$host_namespace"
 else
   sudo systemd-run --quiet --pipe --wait --collect --property=PrivateNetwork=yes \
@@ -127,8 +128,10 @@ jq --arg sha "$expected" --argjson restarts "$restarts" \
     same_mail_and_sqlite:true, private_loopback:true, clean_stop:true, removed:true,
     original_bytes,original_sha256,received_bytes,received_sha256}
     + if $package == "" then {} else {package_dormant_on_unpack:true, package_remove_hook_stopped_service:true,
-        package_purge_preserved_mailbox:true} end' \
+        package_purge_preserved_mailbox:true, imap_tls_same_message, untrusted_imap_certificate_rejected} end' \
   "$fixture_after" > "$out/owner-service.json"
 
-python3 -B tests/owner_imaps.py --server "$binary" > "$out/owner-imaps.json"
-jq -e --arg sha "$expected" '.server_sha256 == $sha and .original_message_read_after_restart and .private_state_removed' "$out/owner-imaps.json"
+if [[ -z "$package" ]]; then
+  python3 -B tests/owner_imaps.py --server "$binary" > "$out/owner-imaps.json"
+  jq -e --arg sha "$expected" '.server_sha256 == $sha and .original_message_read_after_restart and .private_state_removed' "$out/owner-imaps.json"
+fi

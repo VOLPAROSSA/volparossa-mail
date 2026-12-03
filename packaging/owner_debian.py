@@ -83,9 +83,10 @@ def stage_payload(archive: Path, staging: Path) -> None:
     shutil.copyfile(HERE / "stalwart-owner-pin.json", docs / "source-artifact.json")
 
     metadata = write_control(staging, NAME, VERSION, DEPENDENCIES, "VOLPAROSSA local owner mailbox with Stalwart Community")
-    prerm = metadata / "prerm"
-    shutil.copyfile(systemd / "owner-prerm", prerm)
-    prerm.chmod(0o755)
+    for action in ("postinst", "prerm"):
+        script = metadata / action
+        shutil.copyfile(systemd / f"owner-{action}", script)
+        script.chmod(0o755)
 
 
 def main() -> int:

@@ -166,9 +166,10 @@ sudo systemctl enable --now volparossa-mail.service
 
 Choose your own lowercase mailbox address and enter the password twice at the
 hidden prompt. To add IMAP over TLS at setup, follow the certificate instructions
-below and append both options to `volparossa-mail-owner init`. Put the files in a
-directory accessible to the service account, such as a private directory under
-`/etc/volparossa-mail/`. The setup service isolates home and temporary directories.
+below and append both options to `volparossa-mail-owner init`. The package creates
+the service account so you can put the files in a private directory it can
+access, such as one under `/etc/volparossa-mail/`. The setup service isolates home
+and temporary directories.
 The installed service runs as `volparossa-mail` and uses
 `/var/lib/volparossa-mail/store.sqlite`. Removing the package stops its service
 and preserves the mailbox there. Back up the store before migrating a manual

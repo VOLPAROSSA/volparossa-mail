@@ -105,6 +105,7 @@ jobs:
               && printf 'y\n' | DEBIAN_FRONTEND=noninteractive /tmp/owner/installer/install --install \
               && sha256sum --check --strict /tmp/installed.sha256 \
               && dpkg-query -W -f='${Status} ${Version}\n' volparossa-mail-owner | grep -Fx 'install ok installed 0.16.24-1' \
+              && getent passwd volparossa-mail >/dev/null \
               && test ! -e /var/lib/volparossa-mail \
               && test ! -e /etc/systemd/system/multi-user.target.wants/volparossa-mail.service \
               && test "$(sha256sum /usr/lib/volparossa-mail-owner/stalwart | cut -d' ' -f1)" = "$STALWART_SHA256" \
