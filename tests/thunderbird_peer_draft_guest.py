@@ -14,6 +14,7 @@ import socket
 import sqlite3
 import subprocess
 import tempfile
+import zipfile
 
 from peer_mail_guest import (
     ACCEPT,
@@ -47,6 +48,12 @@ SENDER_PREFERENCES = PREFERENCES | {
 PAIRED_REVIEW = "The recipient is paired. Send this saved version, including its attachments, into private custody."
 UNPAIRED_REVIEW = "This draft has no matching paired sender and recipient. You can choose ordinary mail in Thunderbird."
 RETAINED_REVIEW = "You already chose to send this saved draft privately. Check or resume the original delivery."
+ORIGINAL_REVIEW = "The paired recipient will receive this saved version, including its attachments."
+UPGRADE_SUBJECT = "Saved draft across upgrade"
+UPGRADE_MESSAGE_ID = "mail-upgrade@example.test"
+PREVIOUS_PACKAGE = Path("/opt/previous-paired-mail")
+PREVIOUS_XPI = PREVIOUS_PACKAGE / "volparossa-peer-draft.xpi"
+CURRENT_XPI = Path("/opt/peer-draft.xpi")
 CREATE = """
 const {MailServices} = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
 let local;
@@ -267,7 +274,7 @@ def close_review(driver):
 
 
 def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
-           recipient="owner@volparossa.test", send_enabled=True):
+           recipient="owner@volparossa.test", send_enabled=True, review_parameter="review"):
     hub_is_open = driver.chrome('return !!document.querySelector("account-hub-container")?.modal?.open')
     assert not hub_is_open, "account setup blocks Mail toolbar"
     driver.chrome(PANE + "pane.displayFolder(arguments[0])", uri)
@@ -300,7 +307,7 @@ def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
     )
     assert driver.page("return document.title") == "Send to a paired contact"
     wait_for(lambda: driver.page('return document.querySelector("#status").textContent') == after)
-    assert driver.page('return !!new URL(location.href).searchParams.get("review")')
+    assert driver.page('return !!new URL(location.href).searchParams.get(arguments[0])', review_parameter)
     assert driver.page('return !document.querySelector("#send").disabled') == send_enabled
     assert recipient in driver.page('return document.querySelector("#to").textContent')
     assert driver.page('return document.querySelector("#subject").textContent') == subject
@@ -432,7 +439,33 @@ def prepare_sender_profile(work):
     return home, profile
 
 
-def compose_review(work):
+def review_upgraded_draft(driver, screen, uri, version):
+    previous = version == "0.1.2"
+    review(driver, screen, uri, UPGRADE_SUBJECT, UPGRADE_MESSAGE_ID,
+           after=ORIGINAL_REVIEW if previous else PAIRED_REVIEW,
+           review_parameter="tab" if previous else "review")
+    assert driver.page("return (window.wrappedJSObject?.browser || globalThis.browser).runtime.getManifest().version") == version
+    close_review(driver)
+
+
+def load_upgrade_addon(driver, path):
+    driver.command("Marionette:SetContext", value="chrome")
+    wait_for(lambda: driver.chrome(PANE + "return !!pane?.folderPane"))
+    assert driver.command("Addon:Install", path=str(path), temporary=False) == ADDON
+
+
+def original_upgrade_draft(work, profile):
+    draft = work / "upgrade.eml"
+    draft.write_bytes(MESSAGE.replace(b"Private peer acceptance", UPGRADE_SUBJECT.encode())
+                      .replace(b"peer-test@example.test", UPGRADE_MESSAGE_ID.encode()))
+    with sender_ui(profile, manage_windows=True) as (driver, screen):
+        load_upgrade_addon(driver, PREVIOUS_XPI)
+        uri = driver.chrome(CREATE, str(draft))
+        review_upgraded_draft(driver, screen, uri, "0.1.2")
+    return uri
+
+
+def compose_review(work, upgrade=False):
     home, profile = prepare_sender_profile(work)
     owner = home / ".config/volparossa/mail"
     pairing = owner / "test-peer"
@@ -451,11 +484,47 @@ def compose_review(work):
     }))
     attachment = work / "attachment.bin"
     attachment.write_bytes(ATTACHMENT)
+    if upgrade:
+        subprocess.run(["/usr/bin/python3", "-B", PREVIOUS_PACKAGE / "scripts/peer_draft_install.py",
+                        "register", "--node", NODE], check=True, stdout=subprocess.DEVNULL, timeout=10)
+        manifests = home / ".mozilla/native-messaging-hosts"
+        manifest = manifests / "org.volparossa.peer_mail.json"
+        runtime = manifest.with_suffix(".node")
+        unrelated = manifests / "other.json"
+        unrelated.write_bytes(b"synthetic unrelated registration")
+        original_binding = runtime.readlink()
+        original_manifest = manifest.read_bytes()
+        private_before = (owner / "address-book.json").read_bytes()
+        upgrade_uri = original_upgrade_draft(work, profile)
+        installer = ["/usr/bin/python3", "-B", ROOT / "scripts/peer_draft_install.py"]
+        backup = manifests / "upgrade-recovery.json"
+        subprocess.run(installer + ["upgrade-host", "--from-package", PREVIOUS_PACKAGE, "--backup", backup],
+                       check=True, stdout=subprocess.DEVNULL, timeout=10)
+        assert json.loads(manifest.read_bytes())["path"] == str(ROOT / "integration/peer-mail/thunderbird-host.py")
+        assert runtime.readlink() == original_binding
     with sender_ui(profile, manage_windows=True) as (driver, screen):
-        install_paired_extension(driver)
+        if upgrade:
+            with zipfile.ZipFile(CURRENT_XPI) as xpi:
+                version = json.loads(xpi.read("manifest.json"))["version"]
+            assert version != "0.1.2"
+            load_upgrade_addon(driver, CURRENT_XPI)
+            review_upgraded_draft(driver, screen, upgrade_uri, version)
+        else:
+            install_paired_extension(driver)
         uri, _ = save_in_composer(driver, screen, attachment)
         review_unpaired_draft(driver, screen, uri, work)
-    return {"saved_local_review": True, "returned_to_main_review": True, "unpaired_send_disabled": True}
+    receipt = {"saved_local_review": True, "returned_to_main_review": True, "unpaired_send_disabled": True}
+    if upgrade:
+        subprocess.run(installer + ["restore-host", "--backup", backup],
+                       check=True, stdout=subprocess.DEVNULL, timeout=10)
+        with sender_ui(profile, manage_windows=True) as (driver, screen):
+            load_upgrade_addon(driver, PREVIOUS_XPI)
+            review_upgraded_draft(driver, screen, upgrade_uri, "0.1.2")
+        assert manifest.read_bytes() == original_manifest and runtime.readlink() == original_binding
+        assert unrelated.read_bytes() == b"synthetic unrelated registration"
+        assert (owner / "address-book.json").read_bytes() == private_before
+        receipt["upgrade_and_rollback_preserved_draft"] = True
+    return receipt
 
 
 def trial(work, compose):
@@ -551,9 +620,12 @@ if __name__ == "__main__":
     mode = options.add_mutually_exclusive_group()
     mode.add_argument("--compose", action="store_true")
     mode.add_argument("--compose-review", action="store_true")
+    options.add_argument("--upgrade", action="store_true")
     args = options.parse_args()
+    if args.upgrade and not args.compose_review:
+        options.error("--upgrade requires --compose-review")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         work = Path(tmp)
-        receipt = compose_review(work) if args.compose_review else trial(work, args.compose)
+        receipt = compose_review(work, args.upgrade) if args.compose_review else trial(work, args.compose)
     print(json.dumps(receipt, sort_keys=True))

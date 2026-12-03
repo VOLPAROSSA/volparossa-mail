@@ -25,6 +25,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import peer_draft_install as installer
 
 
+def native_host_fixture(package: Path) -> Path:
+    executable = package / "integration/peer-mail/thunderbird-host.py"
+    executable.parent.mkdir(parents=True)
+    executable.write_text("#!/usr/bin/python3\n")
+    executable.chmod(0o700)
+    return executable
+
+
 class PeerDraft(unittest.TestCase):
     def test_native_review_uses_pairings_and_preserves_a_retained_send_without_writing(self):
         source = b"From: Sender <sender@example.test>\r\nTo: owner@example.test\r\n\r\nDraft body.\r\n"
@@ -107,6 +115,94 @@ class PeerDraft(unittest.TestCase):
                 installer.register(first)
             self.assertEqual(runtime.readlink(), second)
             self.assertEqual(manifest.read_text(), "existing owner registration")
+
+    def test_interrupted_upgrade_reuses_rollback_and_restores_exact_registration(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, HOME=temp):
+            root = Path(temp)
+            old_host = native_host_fixture(root / "old-package")
+            new_host = native_host_fixture(root / "new-package")
+            node = root / "node"
+            node.write_text("#!/bin/sh\n")
+            node.chmod(0o700)
+            with patch.object(installer, "HOST", old_host):
+                manifest = installer.register(node)
+            original = (json.dumps(json.loads(manifest.read_bytes()), sort_keys=True) + "\n").encode()
+            manifest.write_bytes(original)
+            node_link = manifest.with_suffix(".node")
+            unrelated = manifest.with_name("unrelated.json")
+            unrelated.write_bytes(b"existing unrelated registration")
+            backup = root / "rollback.json"
+            replace = os.replace
+
+            def interrupted_switch(source, destination, *args, **kwargs):
+                if Path(destination).name == manifest.name:
+                    self.assertEqual(manifest.read_bytes(), original)
+                    self.assertTrue(backup.is_file())
+                    raise OSError("interrupted registration replacement")
+                return replace(source, destination, *args, **kwargs)
+
+            def interrupted_after_switch(source, destination, *args, **kwargs):
+                result = replace(source, destination, *args, **kwargs)
+                if Path(destination).name == manifest.name:
+                    raise OSError("interrupted after registration replacement")
+                return result
+
+            with patch.object(installer, "HOST", new_host):
+                with patch.object(installer.os, "replace", interrupted_switch):
+                    with self.assertRaisesRegex(OSError, "interrupted registration"):
+                        installer.upgrade_host(root / "old-package", backup)
+                self.assertEqual(manifest.read_bytes(), original)
+                receipt = backup.read_bytes()
+                with patch.object(installer.os, "replace", interrupted_after_switch):
+                    with self.assertRaisesRegex(OSError, "interrupted after registration"):
+                        installer.upgrade_host(root / "old-package", backup)
+                self.assertEqual(json.loads(manifest.read_bytes())["path"], str(new_host))
+                for _ in range(2):
+                    installer.upgrade_host(root / "old-package", backup)
+                    self.assertEqual(json.loads(manifest.read_bytes())["path"], str(new_host))
+                    self.assertEqual(backup.read_bytes(), receipt)
+                for _ in range(2):
+                    installer.restore_host(backup)
+                    self.assertEqual(manifest.read_bytes(), original)
+            self.assertEqual(node_link.readlink(), node)
+            self.assertEqual(unrelated.read_bytes(), b"existing unrelated registration")
+
+    def test_rollback_refuses_replaced_registration_or_node_binding(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, HOME=temp):
+            root = Path(temp)
+            old_host = native_host_fixture(root / "old-package")
+            new_host = native_host_fixture(root / "new-package")
+            node = root / "node"
+            node.write_text("#!/bin/sh\n")
+            node.chmod(0o700)
+            with patch.object(installer, "HOST", old_host):
+                manifest = installer.register(node)
+            backup = root / "rollback.json"
+            unrelated = manifest.with_name("other-registration.json")
+            unrelated.write_bytes(b"other extension owns these bytes")
+            with patch.object(installer, "HOST", new_host):
+                installer.upgrade_host(root / "old-package", backup)
+                candidate = manifest.read_bytes()
+                manifest.write_bytes(b"later owner registration")
+                with self.assertRaises(ValueError):
+                    installer.restore_host(backup)
+                self.assertEqual(manifest.read_bytes(), b"later owner registration")
+                manifest.write_bytes(candidate)
+                runtime = manifest.with_suffix(".node")
+                runtime.unlink()
+                runtime.symlink_to(new_host)
+                with self.assertRaises(ValueError):
+                    installer.restore_host(backup)
+                self.assertEqual(runtime.readlink(), new_host)
+                self.assertEqual(manifest.read_bytes(), candidate)
+                runtime.unlink()
+                runtime.symlink_to(node)
+                manifest.unlink()
+                manifest.symlink_to(unrelated)
+                with self.assertRaises((OSError, ValueError)):
+                    installer.restore_host(backup)
+                self.assertTrue(manifest.is_symlink())
+                self.assertEqual(unrelated.read_bytes(), b"other extension owns these bytes")
 
     def test_only_embedded_attachments_can_leave_the_owner(self):
         prefix = b'Content-Type: multipart/mixed; boundary="draft"\r\n\r\n--draft\r\n'

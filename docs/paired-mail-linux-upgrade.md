@@ -40,18 +40,20 @@ Node version matches the installation guide.
 
 ## Switch the host and add-on
 
-Run this in the same shell so the paths are already set.
+Use the new package's installer in the same shell. It writes the rollback
+receipt before replacing the native host registration in one operation. It
+keeps the existing Node binding. Repeat the command with the same receipt if
+the switch was interrupted.
 
 ```sh
-test -f "$manifest" && test ! -L "$manifest" &&
-  backup=$(mktemp -d "$directory/paired-registration.XXXXXXXX") &&
-  mv -T -- "$manifest" "$backup/before.json" &&
-  printf 'Saved original registration in %s\n' "$backup" &&
-  python3 -B "$new/scripts/peer_draft_install.py" register --node "$node"
+backup=$(mktemp -d "$directory/paired-registration.XXXXXXXX")/switch.json
+printf 'Rollback receipt %s\n' "$backup"
+python3 -B "$new/scripts/peer_draft_install.py" upgrade-host --from-package "$old" --backup "$backup"
 ```
 
-Keep the printed backup path. If registration fails, use the restore
-procedure with that directory.
+Keep the receipt and both package directories until you have verified the
+upgrade. If registration fails after the receipt was written, use the restore
+procedure with the same receipt.
 
 Open the existing Thunderbird profile and choose **Install Add-on From File**
 in Add-ons Manager. Select `$new/volparossa-peer-draft.xpi`. Check that the
@@ -64,23 +66,12 @@ paths.
 ## Restore 0.1.2
 
 If the upgrade fails or you need to return to 0.1.2, close Thunderbird and
-stop the paired Mail commands first. Use the same backup directory. If the
-new manifest exists, check that it points to the host inside `$new` before
-moving it. After a registration failure with no current manifest, restore
-the original directly.
+stop the paired Mail commands first. Use the new package's installer with the
+same receipt. Restore accepts only the recorded registrations and checks the
+existing Node binding before replacing the manifest.
 
 ```sh
-(
-  set -eu
-  test -f "$backup/before.json"
-  if [ -e "$manifest" ] || [ -L "$manifest" ]; then
-    mv -T --no-clobber -- "$manifest" "$backup/candidate.json"
-    test ! -e "$manifest" && test ! -L "$manifest" || exit 1
-  fi
-  mv -T --no-clobber -- "$backup/before.json" "$manifest"
-  test ! -e "$backup/before.json"
-  python3 -m json.tool "$manifest"
-)
+python3 -B "$new/scripts/peer_draft_install.py" restore-host --backup "$backup"
 ```
 
 Confirm that the restored registration points into `$old`. Restore

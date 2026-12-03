@@ -85,20 +85,28 @@ jobs:
 
       - name: Prepare the pinned Thunderbird and Linux package
         run: |
-          mkdir -p build/paired-mail-linux
+          mkdir -p build/paired-mail-linux build/previous-paired-mail
           url=$(jq -er .runtime_inputs.distribution_url third_party/thunderbird-extension-smoke.json)
           curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 --output build/thunderbird.tar.xz "$url"
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
+            --max-filesize 131072 --max-time 60 --output build/previous-paired-mail.tar.gz \
+            https://github.com/VOLPAROSSA/volparossa-mail/releases/download/v0.1.2-alpha.1/volparossa-paired-mail-linux.tar.gz
+          printf '%s  %s\n' 2a3a515d6ca88307184b32bd6db98fb17328ed1c1cb8b3df611f7f8bddf29d89 \
+            build/previous-paired-mail.tar.gz | sha256sum --strict --check
+          tar -xzf build/previous-paired-mail.tar.gz -C build/previous-paired-mail
           python3 -B scripts/peer_draft_install.py bundle build/volparossa-paired-mail-linux.tar.gz
           (cd build && sha256sum volparossa-paired-mail-linux.tar.gz > volparossa-paired-mail-linux.tar.gz.sha256)
           tar -xzf build/volparossa-paired-mail-linux.tar.gz -C build/paired-mail-linux
 
-      - name: Review a saved draft in native Thunderbird before building servers
+      - name: Verify native draft review, upgrade and rollback before building servers
         run: |
           python3 -B tests/peer_mail_namespace.py --compose-review \
             --bundle-root build/paired-mail-linux --node "$(command -v node)" \
+            --upgrade-from build/previous-paired-mail \
             --thunderbird-archive build/thunderbird.tar.xz --xvfb /usr/bin/Xvfb \
             > build/compose-review.json
-          jq -e '.saved_local_review and .returned_to_main_review and .unpaired_send_disabled' build/compose-review.json
+          jq -e '.saved_local_review and .returned_to_main_review and .unpaired_send_disabled
+            and .upgrade_and_rollback_preserved_draft' build/compose-review.json
 
       - name: Keep the native draft review receipt
         if: ${{ !cancelled() && hashFiles('build/compose-review.json') != '' }}
