@@ -167,6 +167,8 @@ jobs:
           done
           jq -e '
             .edited_and_saved_in_composer and .filelink_refused_before_custody
+            and .unpaired_recipient_refused_in_review
+            and .retained_delivery_confirmed_without_a_duplicate
             and .oversize_encrypted_message_refused_before_custody
             and .ordinary_smtp.received_with_installed_paired_addon
             and .ordinary_smtp.no_peer_delivery and .ordinary_smtp.message_bytes > 0

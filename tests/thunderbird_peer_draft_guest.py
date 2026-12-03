@@ -39,6 +39,9 @@ from thunderbird_owner_inbox import PANE
 from thunderbird_composed_draft import SMTP_BODY, SMTP_SUBJECT, save_in_composer, send_in_composer
 
 ADDON = "volparossa-peer-draft@volparossa.local"
+PAIRED_REVIEW = "The recipient is paired. Send this saved version, including its attachments, into private custody."
+UNPAIRED_REVIEW = "This draft has no matching paired sender and recipient. You can choose ordinary mail in Thunderbird."
+RETAINED_REVIEW = "You already chose to send this saved draft privately. Check or resume the original delivery."
 CREATE = """
 const {MailServices} = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
 let local;
@@ -158,6 +161,15 @@ def click_draft(driver, screen, source, compose):
         uri, original = driver.chrome(CREATE, str(source)), MESSAGE
     message_id = str(BytesParser(policy=policy.default).parsebytes(original)["Message-ID"]).strip("<>")
     if compose:
+        unpaired_address = "unpaired@example.test"
+        unpaired = source.parent / "unpaired.eml"
+        unpaired.write_bytes(MESSAGE.replace(b"Private peer acceptance", b"Unpaired review")
+            .replace(b"peer-test@example.test", b"unpaired-draft@example.test")
+            .replace(b"owner@volparossa.test", unpaired_address.encode()))
+        assert driver.chrome(CREATE, str(unpaired)) == uri
+        review(driver, screen, uri, "Unpaired review", "unpaired-draft@example.test",
+               after=UNPAIRED_REVIEW, recipient=unpaired_address, send_enabled=False)
+        close_review(driver)
         # Native Filelink drafts can hold owner-side provider parameters on a MIME part.
         placeholder = source.parent / "filelink.eml"
         placeholder.write_bytes(MESSAGE.replace(b"Private peer acceptance", b"Filelink review")
@@ -165,7 +177,7 @@ def click_draft(driver, screen, source, compose):
             .replace(b"Content-Transfer-Encoding:", b"X-Mozilla-Cloud-Part: cloudFile; url=https://example.invalid/file;\r\n"
                      b" provider=synthetic-local-account\r\nContent-Transfer-Encoding:"))
         reject_draft(driver, screen, uri, placeholder, "Filelink review", "filelink@example.test",
-                     "Attach the original file in Thunderbird, save the draft, and select it again.")
+                     "Attach the original file in Thunderbird, save the draft, and select it again.", during_review=True)
         # The raw correspondence fits exactly; Signal framing must also fit the Core limit.
         large = source.parent / "large.eml"
         header = (b"From: sender@example.test\r\nTo: owner@volparossa.test\r\nSubject: Size review\r\n"
@@ -176,17 +188,17 @@ def click_draft(driver, screen, source, compose):
         reject_draft(driver, screen, uri, large, "Size review", "size@example.test",
                      "The encrypted message exceeds 4 MiB. Reduce the message or its attachments and save the draft again.")
     review(driver, screen, uri, "Private peer acceptance", message_id)
-    return str(user_manifests.relative_to(Path(os.environ["HOME"]))), original, message_id
+    return str(user_manifests.relative_to(Path(os.environ["HOME"]))), original, message_id, uri
 
 
 def wait_for_custody(driver, home, work):
     states = {
-        "The paired recipient will receive this saved version, including its attachments.": "preview",
+        PAIRED_REVIEW: "preview",
         "Requesting custody from both providers…": "requested",
         "Both providers have the message for the recipient.": "confirmed",
         "The local mail service did not confirm custody. Check the service and retry this draft.": "native-connection",
         "Custody is unconfirmed. Retry this same saved draft to check the original delivery.": "sender-unconfirmed",
-        "This draft cannot use a paired address. You can choose ordinary mail in Thunderbird.": "unpaired",
+        UNPAIRED_REVIEW: "unpaired",
     }
 
     def state():
@@ -216,16 +228,23 @@ def wait_for_custody(driver, home, work):
         raise RuntimeError("Draft delivery stopped: " + json.dumps(result, sort_keys=True)) from None
 
 
-def reject_draft(driver, screen, uri, source, subject, message_id, explanation):
+def reject_draft(driver, screen, uri, source, subject, message_id, explanation, *, during_review=False):
     assert driver.chrome(CREATE, str(source)) == uri
-    review(driver, screen, uri, subject, message_id)
-    screen.click(*driver.page(CENTER, "#send"))
-    wait_for(lambda: driver.page('return document.querySelector("#status").textContent') == explanation, 35)
+    review(driver, screen, uri, subject, message_id,
+           after=explanation if during_review else PAIRED_REVIEW, send_enabled=not during_review)
+    if not during_review:
+        screen.click(*driver.page(CENTER, "#send"))
+        wait_for(lambda: driver.page('return document.querySelector("#status").textContent') == explanation, 35)
+    close_review(driver)
+
+
+def close_review(driver):
     driver.chrome('const t=document.getElementById("tabmail"); t.closeTab(t.currentTabInfo);')
     wait_for(lambda: driver.chrome(PANE + "return !!pane?.folderPane"))
 
 
-def review(driver, screen, uri, subject, message_id):
+def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
+           recipient="owner@volparossa.test", send_enabled=True):
     driver.chrome(PANE + "pane.displayFolder(arguments[0])", uri)
     coords = wait_for(
         lambda: driver.chrome(
@@ -255,8 +274,9 @@ def review(driver, screen, uri, subject, message_id):
         )
     )
     assert driver.page("return document.title") == "Send to a paired contact"
-    wait_for(lambda: driver.page('return document.querySelector("#send")?.disabled === false'))
-    assert "owner@volparossa.test" in driver.page('return document.querySelector("#to").textContent')
+    wait_for(lambda: driver.page('return document.querySelector("#status").textContent') == after)
+    assert driver.page('return !document.querySelector("#send").disabled') == send_enabled
+    assert recipient in driver.page('return document.querySelector("#to").textContent')
     assert driver.page('return document.querySelector("#subject").textContent') == subject
 
 
@@ -401,10 +421,16 @@ def trial(work, compose):
             )
 
         with sender_ui(profile) as (driver, screen):
-            directory, original, message_id = click_draft(driver, screen, source, compose)
+            directory, original, message_id, uri = click_draft(driver, screen, source, compose)
             assert fetch("before-click")["messages_fetched"] == 0
             screen.click(*driver.page(CENTER, "#send"))
             wait_for_custody(driver, home, work)
+            if compose:
+                close_review(driver)
+                review(driver, screen, uri, "Private peer acceptance", message_id, after=RETAINED_REVIEW)
+                assert driver.page('return document.querySelector("#send").textContent') == "Check private delivery"
+                screen.click(*driver.page(CENTER, "#send"))
+                wait_for_custody(driver, home, work)
         report = fetch("peer")
         assert report["listed_providers"] == 2 and report["messages_fetched"] == 1
         (handoff,) = [d for d in (work / "peer").iterdir() if d.is_dir()]
@@ -442,6 +468,8 @@ def trial(work, compose):
         "used_registered_node": True,
         "edited_and_saved_in_composer": compose,
         "filelink_refused_before_custody": compose,
+        "unpaired_recipient_refused_in_review": compose,
+        "retained_delivery_confirmed_without_a_duplicate": compose,
         "oversize_encrypted_message_refused_before_custody": compose,
         "native_toolbar_and_send_clicked": True,
         "packaged_addon_installed": True,

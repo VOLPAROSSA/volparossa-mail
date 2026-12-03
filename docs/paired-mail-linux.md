@@ -33,11 +33,15 @@ Run the contact and pickup commands from this package's directory.
 - [Collect mail for a paired contact](https://github.com/VOLPAROSSA/volparossa-mail/blob/main/integration/peer-mail/README.md#pick-up-mail-for-one-paired-contact)
 
 Save a draft in **Local Folders → Drafts**. Select the draft, click **Send draft
-to paired contact**, review the addresses, then click **Send privately**.
+to paired contact** and review the addresses before choosing **Send privately**.
+The 0.1.2 add-on checks the pairing when you choose **Send privately**. From
+0.1.3, the local host checks the pairing during review and enables the action
+for a matching draft. Use the add-on and host from the same archive.
 The sender confirms custody from two providers. The recipient checks for new
 mail and opens the delivery in the ordinary Thunderbird Inbox. For an
-unconfirmed result, retry with the same draft. For ordinary mail, choose
-Thunderbird's ordinary send action yourself.
+unconfirmed result, reopen the same draft and choose **Check private delivery**
+in 0.1.3 or **Send privately** in 0.1.2. For ordinary mail, choose Thunderbird's
+ordinary send action yourself.
 
 The package requires separately obtained Thunderbird, Node, Core and Stalwart
 installations. Public SMTP reception, automatic address discovery and

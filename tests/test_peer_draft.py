@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import base64
+from contextlib import closing
 import gzip
+import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -22,6 +26,55 @@ import peer_draft_install as installer
 
 
 class PeerDraft(unittest.TestCase):
+    def test_native_review_uses_pairings_and_preserves_a_retained_send_without_writing(self):
+        source = b"From: Sender <sender@example.test>\r\nTo: owner@example.test\r\n\r\nDraft body.\r\n"
+        with tempfile.TemporaryDirectory() as temp:
+            owner = Path(temp) / "volparossa/mail"
+
+            def preview(raw):
+                payload = json.dumps({"version": 1, "operation": host.REVIEW,
+                                      "message": base64.b64encode(raw).decode()}).encode()
+                run = subprocess.run([sys.executable, "-I", "-B", host.__file__],
+                    input=struct.pack("=I", len(payload)) + payload,
+                    env=dict(os.environ, XDG_CONFIG_HOME=temp), capture_output=True, timeout=10, check=True)
+                self.assertEqual(run.stderr, b"")
+                (size,) = struct.unpack("=I", run.stdout[:4])
+                self.assertEqual(size, len(run.stdout) - 4)
+                return json.loads(run.stdout[4:])
+
+            self.assertEqual(preview(source), {"status": "ordinary_mail_required"})
+            self.assertFalse(owner.exists())
+            owner.mkdir(mode=0o700, parents=True)
+            profile = owner / "peer"
+            profile.mkdir(mode=0o700)
+            book = owner / "address-book.json"
+            book.write_text(json.dumps({
+                "version": 1, "address": "sender@example.test", "contacts": [
+                    {"address": "owner@example.test", "profile": str(profile), "peer_bundle_sha256": "a" * 64,
+                     "core_owner_key": "b" * 64, "invitation_hex": "00",
+                     "core": {field: str(owner / field) for field in ("executable", "socket", "identity", "passphrase")}}
+                ]}))
+            book.chmod(0o600)
+            self.assertEqual(preview(source), {"status": "ready_for_private_delivery"})
+            unknown = source.replace(b"owner@example.test", b"unpaired@example.test")
+            self.assertEqual(preview(unknown), {"status": "ordinary_mail_required"})
+            self.assertEqual(set(owner.iterdir()), {profile, book})
+            self.assertEqual(list(profile.iterdir()), [])
+
+            retained = owner / "selected-mail.sqlite"
+            with closing(sqlite3.connect(retained)) as db, db:
+                db.execute("CREATE TABLE selections (id TEXT PRIMARY KEY, digest TEXT)")
+                digest = hashlib.sha256(source).hexdigest()
+                selection = hashlib.sha256(b"VOLPAROSSA Thunderbird saved draft v1\0" + source).hexdigest()
+                db.execute("INSERT INTO selections VALUES (?, ?)", (selection, digest))
+            retained.chmod(0o600)
+            before = retained.read_bytes()
+            book.unlink()
+            self.assertEqual(preview(source), {"status": "existing_selection"})
+            self.assertEqual(preview(unknown), {"status": "ordinary_mail_required"})
+            self.assertEqual(retained.read_bytes(), before)
+            self.assertEqual(set(owner.iterdir()), {profile, retained})
+
     def test_bundle_is_reproducible_and_preserves_a_different_destination(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             first = Path(temp) / "first.tar.gz"
