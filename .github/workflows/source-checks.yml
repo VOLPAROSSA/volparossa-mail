@@ -28,8 +28,8 @@ jobs:
           node --version
       - name: Check source, licenses and inert integration contracts
         run: python3 -B -m unittest discover -s tests -v
-      - name: Check Stalwart mail connector contracts
-        run: node --test extensions/volparossa-mail-host/tests/*_contract.mjs
+      - name: Check Thunderbird mail extension contracts
+        run: node --test extensions/volparossa-mail-host/tests/*_contract.mjs extensions/volparossa-peer-draft/tests/*_contract.mjs
 
   signal-mail:
     runs-on: ubuntu-24.04

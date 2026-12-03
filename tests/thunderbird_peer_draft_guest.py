@@ -275,6 +275,7 @@ def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
     )
     assert driver.page("return document.title") == "Send to a paired contact"
     wait_for(lambda: driver.page('return document.querySelector("#status").textContent') == after)
+    assert driver.page('return !!new URL(location.href).searchParams.get("review")')
     assert driver.page('return !document.querySelector("#send").disabled') == send_enabled
     assert recipient in driver.page('return document.querySelector("#to").textContent')
     assert driver.page('return document.querySelector("#subject").textContent') == subject

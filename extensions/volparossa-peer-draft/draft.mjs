@@ -11,11 +11,13 @@ const refusals = new Map([
 let message;
 
 async function showDraft() {
-  const tab = new URL(location.href).searchParams.get("tab");
-  if (!/^\d+$/.test(tab)) return;
-  const list = await browser.mailTabs.getSelectedMessages(Number(tab));
-  if (list.id || list.messages.length !== 1) return;
-  const [draft] = list.messages;
+  const review = new URL(location.href).searchParams.get("review");
+  if (!review) return;
+  const selected = await browser.runtime.sendMessage({review}).catch(() => null);
+  if (!Number.isSafeInteger(selected?.id) || typeof selected.folderId !== "string") return;
+  const draft = await browser.messages.get(selected.id).catch(() => null);
+  if (draft?.id !== selected.id || draft.folder?.id !== selected.folderId
+      || draft.headerMessageId !== selected.headerMessageId) return;
   if (!draft.folder?.specialUse?.includes("drafts") || !draft.folder.accountId) return;
   const account = await browser.accounts.get(draft.folder.accountId, false);
   if (account.type !== "none") return;
