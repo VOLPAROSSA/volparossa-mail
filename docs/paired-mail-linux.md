@@ -39,8 +39,9 @@ The 0.1.2 add-on checks the pairing when you choose **Send privately**. From
 for a matching draft. Use the add-on and host from the same archive.
 
 From 0.1.5, you can open the same review while writing. Choose
-**Review saved draft privately** in the compose toolbar and allow the
-optional compose permission. With the window still open, save the message
+**Review saved draft privately** in the compose toolbar. On first use, choose
+**Allow compose access** in the review and confirm Thunderbird's prompt.
+With the compose window still open, save the message
 in **Local Folders → Drafts** and choose the action again. The review uses
 the version saved by Thunderbird. Save any newer edits before reopening
 the review. Ordinary **Send** still uses your Thunderbird account.
