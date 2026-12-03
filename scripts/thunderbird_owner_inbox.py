@@ -111,12 +111,13 @@ return inbox?.URI;
 """
 
 
-def read(owner, password, progress, *, subject=SUBJECT, body=BODY, message_id="after-quit@example.test"):
+def read(owner, password, progress, *, subject=SUBJECT, body=BODY, message_id="after-quit@example.test",
+         runtime=("157.0", "20260928193122")):
     with socket.create_connection(("127.0.0.1", 2828), timeout=10) as sock, sock.makefile("rwb") as stream:
         sock.settimeout(25)
         driver = Marionette(stream)
         cap = driver.command("WebDriver:NewSession", capabilities={"alwaysMatch": {"unhandledPromptBehavior": "ignore"}})["capabilities"]
-        require(cap["browserVersion"] == "157.0" and cap["moz:buildID"] == "20260928193122", "reader-build")
+        require((cap["browserVersion"], cap["moz:buildID"]) == runtime, "reader-build")
         driver.command("Marionette:SetContext", value="chrome")
         progress["phase"] = "imap-account"
         wait_for(lambda: driver.chrome(PANE + "return !!pane?.folderPane"), 20)
