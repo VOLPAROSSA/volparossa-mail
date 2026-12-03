@@ -5,7 +5,7 @@ from email import policy
 from email.parser import BytesParser
 import re
 
-from thunderbird_import_ui import wait_for
+from thunderbird_import_ui import CENTER, wait_for
 
 SMTP_SUBJECT = "Ordinary Thunderbird delivery"
 SMTP_BODY = "Ordinary mail from the existing Thunderbird account."
@@ -112,23 +112,25 @@ def click_compose_review(driver, screen):
     screen.click(*coords)
 
 
-def wait_compose_review(driver):
+def wait_compose_review(driver, mode="saved"):
     wait_for(lambda: driver.chrome("""
         const uri=document.getElementById("tabmail")?.currentTabInfo?.browser?.currentURI.spec;
-        return uri?.startsWith("moz-extension:") && new URL(uri).searchParams.get("compose")==="saved";
-    """))
+        return uri?.startsWith("moz-extension:") && new URL(uri).searchParams.get("compose")===arguments[0];
+    """, mode))
 
 
 def allow_compose_review(driver, screen):
     click_compose_review(driver, screen)
+    wait_compose_review(driver, "permission")
+    wait_for(lambda: driver.page('return document.getElementById("send").textContent') == "Allow compose access")
+    screen.click(*driver.page(CENTER, "#send"))
     wait_for(lambda: driver.chrome("""
         const n=document.getElementById("addon-webext-permissions-notification");
         return n?.getBoundingClientRect().width>0 && n.getAttribute("buttonlabel")==="Allow";
     """))
     screen.click(949, 171)
-    wait_compose_review(driver)
     wait_for(lambda: driver.page('return document.getElementById("status").textContent') == COMPOSE_REVIEW_WAIT)
-    assert driver.page('return document.getElementById("send").disabled')
+    assert driver.page('return document.getElementById("send").hidden')
     driver.chrome('const t=document.getElementById("tabmail"); t.closeTab(t.currentTabInfo);')
     driver.chrome(COMPOSE_WINDOW + "w.focus();")
 

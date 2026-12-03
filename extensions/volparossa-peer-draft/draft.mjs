@@ -63,7 +63,7 @@ function base64(bytes) {
   return btoa(parts.join(""));
 }
 
-send.addEventListener("click", async () => {
+async function sendDraft() {
   if (!message || send.disabled) return;
   send.disabled = true;
   status.textContent = "Requesting custody from both providers…";
@@ -85,15 +85,28 @@ send.addEventListener("click", async () => {
     status.textContent = "The local mail service did not confirm custody. Check the service and retry this draft.";
   }
   send.disabled = false;
-});
-
-if (compose === "permission") {
-  status.textContent = "Allow compose access from the toolbar to review a saved draft here. You can also use the paired Mail toolbar in Local Folders.";
-} else if (compose === "saved") {
-  status.textContent = "Save this message in Local Folders → Drafts, then reopen the review from the compose toolbar.";
-} else {
-  status.textContent = "Select one saved draft in the Drafts folder under Local Folders.";
 }
-showDraft().catch(() => {
-  status.textContent = "Could not check the selected draft. Check the local mail service and reopen this draft.";
-});
+
+const savePrompt = "Save this message in Local Folders → Drafts, then reopen the review from the compose toolbar.";
+if (compose === "permission") {
+  status.textContent = "Allow compose access to review drafts from the compose toolbar.";
+  send.textContent = "Allow compose access";
+  send.disabled = false;
+  send.addEventListener("click", async () => {
+    send.disabled = true;
+    const granted = await browser.permissions.request({permissions: ["compose"]}).catch(() => false);
+    if (granted) {
+      status.textContent = savePrompt;
+      send.hidden = true;
+    } else {
+      status.textContent = "Compose access was declined. You can also review a draft from Local Folders.";
+      send.disabled = false;
+    }
+  });
+} else {
+  status.textContent = compose === "saved" ? savePrompt : "Select one saved draft in the Drafts folder under Local Folders.";
+  send.addEventListener("click", sendDraft);
+  showDraft().catch(() => {
+    status.textContent = "Could not check the selected draft. Check the local mail service and reopen this draft.";
+  });
+}

@@ -61,6 +61,10 @@ function watchComposeSaves() {
   }
 }
 
+browser.permissions.onAdded.addListener(({permissions}) => {
+  if (permissions?.includes("compose")) watchComposeSaves();
+});
+
 browser.permissions.onRemoved.addListener(({permissions}) => {
   if (!permissions?.includes("compose")) return;
   savedDrafts.clear();
@@ -74,15 +78,10 @@ browser.permissions.onRemoved.addListener(({permissions}) => {
 browser.tabs.onRemoved.addListener(tabId => savedDrafts.delete(tabId));
 watchComposeSaves();
 
-browser.composeAction.onClicked.addListener(async tab => {
+browser.composeAction.onClicked.addListener(tab => {
   if (!Number.isSafeInteger(tab.id)) return;
-  const permission = browser.permissions.request({permissions: ["compose"]}).catch(() => false);
-  if (!composeSaveEvent) {
-    const mail = await browser.windows.getLastFocused({windowTypes: ["normal"]}).catch(() => null);
-    if (Number.isSafeInteger(mail?.id)) await browser.windows.update(mail.id, {focused: true}).catch(() => {});
-  }
-  if (!await permission) return openReview(null, "permission");
   watchComposeSaves();
+  if (!composeSaveEvent) return openReview(null, "permission");
   return openReview(savedDrafts.get(tab.id), "saved");
 });
 
