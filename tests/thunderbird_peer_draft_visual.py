@@ -11,6 +11,7 @@ import sqlite3
 import struct
 import subprocess
 import tempfile
+import traceback
 
 from public_ai_thunderbird import PREFERENCES, ROOT, stage_thunderbird
 from thunderbird_import_ui import Display, Marionette, wait_for
@@ -197,11 +198,18 @@ def main() -> None:
             os.environ["DISPLAY"] = xenv["DISPLAY"]
             wait_for(lambda: Path("/tmp/.X11-unix/X143").exists())
             observations = {}
+            failures = []
             for version, path in (("before", args.before), ("after", args.after)):
                 for theme in ("light", "dark"):
-                    observations.update(browser(work, path.resolve(strict=True), args.node, theme, version, output))
+                    try:
+                        observations.update(browser(work, path.resolve(strict=True), args.node, theme, version, output))
+                    except (AssertionError, OSError, ValueError):
+                        failures.append(f"{version}/{theme}")
+                        traceback.print_exc()
         finally:
             assert retire(x)
+    if failures:
+        raise SystemExit("Synthetic capture failed for " + ", ".join(failures))
     assert len(observations) == len(CASES) * len(WIDTHS) * 4
     (output / "observations.json").write_text(json.dumps(observations, indent=2, sort_keys=True) + "\n")
 

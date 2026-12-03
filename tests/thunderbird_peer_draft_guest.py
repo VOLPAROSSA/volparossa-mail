@@ -294,6 +294,28 @@ def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
     except TimeoutError:
         if not open_with_pointer:
             print("Synthetic review state:", status(), flush=True)
+            print("Synthetic review selection:", driver.page("""
+                const tab = Number(new URL(location.href).searchParams.get("tab"));
+                return (async () => {
+                    try {
+                        const api = window.wrappedJSObject?.browser || globalThis.browser;
+                        const list = await api.mailTabs.getSelectedMessages(tab);
+                        const draft = list.messages[0];
+                        const folder = draft?.folder;
+                        const account = folder?.accountId ? await api.accounts.get(folder.accountId, false) : null;
+                        const size = draft ? (await api.messages.getRaw(draft.id, {data_format: "File", decrypt: false})).size : null;
+                        return {tab, count: list.messages.length, continuation: !!list.id,
+                            drafts: folder?.specialUse || null, account: account?.type || null, size};
+                    } catch (error) {
+                        return {tab, error: String(error)};
+                    }
+                })();
+            """), flush=True)
+            print("Synthetic extension errors:", driver.chrome(r"""
+                return Services.console.getMessageArray().map(item => item.message || "")
+                    .filter(text => /draft\.mjs|invalid tab|NativeMessaging|Native application/i.test(text))
+                    .slice(-5).map(text => text.substring(0, 320));
+            """), flush=True)
         raise
     assert driver.page('return !document.querySelector("#send").disabled') == send_enabled
     assert recipient in driver.page('return document.querySelector("#to").textContent')
