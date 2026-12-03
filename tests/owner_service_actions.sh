@@ -32,7 +32,9 @@ fixture_before=$(mktemp "$RUNNER_TEMP/owner-service-before.XXXXXX")
 fixture_after=$(mktemp "$RUNNER_TEMP/owner-service-after.XXXXXX")
 host_namespace=$(readlink /proc/self/ns/net)
 cleanup() {
-  if [[ -f "$unit" || -f "$vendor" ]]; then sudo systemctl stop volparossa-mail.service; fi
+  if [[ -f "$unit" || -f "$vendor" ]] || systemctl is-active --quiet volparossa-mail.service; then
+    sudo systemctl stop volparossa-mail.service
+  fi
   if [[ -n "$package" ]] && dpkg-query -W volparossa-mail-owner >/dev/null 2>&1; then
     sudo dpkg --purge volparossa-mail-owner
   fi
@@ -100,10 +102,16 @@ cmp "$fixture_before" "$fixture_after"
 restarts=$(systemctl show volparossa-mail -p NRestarts --value)
 [[ "$restarts" == 1 && $(systemctl is-active volparossa-mail) == active ]]
 if [[ -n "$package" ]]; then
+  sudo systemctl enable volparossa-mail.service
+  [[ $(systemctl is-enabled volparossa-mail.service) == enabled ]]
+  [[ $(dpkg-query -W -f='${Status}' volparossa-mail-owner) == 'install ok unpacked' ]]
+  # dpkg skips prerm for an unpacked package. The Debian install is tested separately.
+  sudo /var/lib/dpkg/info/volparossa-mail-owner.prerm remove
+  [[ $(systemctl is-enabled volparossa-mail.service || :) == disabled ]]
+  if sudo kill -0 "$second" 2>/dev/null; then exit 1; fi
   sudo dpkg --purge volparossa-mail-owner
   [[ $(sudo stat -c %i "$state/store.sqlite") == "$(jq -r .database_inode "$fixture_after")" ]]
   [[ ! -e "$vendor" && ! -e "$lib" && ! -e /usr/bin/volparossa-mail-owner ]]
-  if sudo kill -0 "$second" 2>/dev/null; then exit 1; fi
   sudo systemctl daemon-reload
 else
   sudo systemctl stop volparossa-mail
@@ -118,7 +126,8 @@ jq --arg sha "$expected" --argjson restarts "$restarts" \
   '{server_sha256:$sha, missing_store_skipped:true, first_owner_provisioned:true, existing_store_preserved:true, automatic_restarts:$restarts,
     same_mail_and_sqlite:true, private_loopback:true, clean_stop:true, removed:true,
     original_bytes,original_sha256,received_bytes,received_sha256}
-    + if $package == "" then {} else {package_dormant_on_unpack:true, package_purge_preserved_mailbox:true} end' \
+    + if $package == "" then {} else {package_dormant_on_unpack:true, package_remove_hook_stopped_service:true,
+        package_purge_preserved_mailbox:true} end' \
   "$fixture_after" > "$out/owner-service.json"
 
 python3 -B tests/owner_imaps.py --server "$binary" > "$out/owner-imaps.json"

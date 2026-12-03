@@ -150,10 +150,13 @@ restarts after an unexpected exit.
 #### Install the Debian 13 amd64 owner mailbox
 
 The optional owner mailbox uses the same Core installation as the Mail client.
-Installation leaves the service disabled. Check the archive against the published
-SHA-256 value, then run the shared installer and initialize the mailbox.
+A fresh installation leaves the service disabled. Get the
+`owner-mailbox-debian-*` artifact via the authenticated development channel.
+Verify the archive against `SHA256SUMS`, then run the shared installer and
+initialize the mailbox. [Owner mailbox package workflow](https://github.com/VOLPAROSSA/volparossa-mail/actions/workflows/mail-owner-package.yml)
 
 ```sh
+sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf volparossa-mail-owner-debian13-amd64.tar.gz
 ./installer/install
 ./installer/install --install
