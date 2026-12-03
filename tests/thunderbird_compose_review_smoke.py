@@ -113,7 +113,23 @@ def observe(driver, screen, work, arm, theme, output):
         return result
 
     print(arm, theme, "permission", file=sys.stderr, flush=True)
-    allow_compose_review(driver, screen)
+    try:
+        allow_compose_review(driver, screen)
+    except TimeoutError:
+        phase = driver.chrome(COMPOSE_WINDOW + """
+            const n=document.getElementById("addon-webext-permissions-notification");
+            const t=document.getElementById("tabmail")?.currentTabInfo?.browser?.currentURI.spec;
+            const top=Services.focus.activeWindow;
+            const messages=Services.console.getMessageArray().map(entry=>entry.message||"");
+            const {ExtensionParent}=ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+            const ext=ExtensionParent.GlobalManager.getExtension(arguments[0]);
+            return {present:!!n, visible:!!n?.getBoundingClientRect().width, label:n?.getAttribute("buttonlabel")||"",
+                route:t?.startsWith("moz-extension:") ? new URL(t).searchParams.get("compose") : null,
+                composePermission:ext.hasPermission("compose"), focusedComposer:top===w, focusedMail:top===window,
+                userGestureError:messages.some(msg=>/user gesture|user input handler/i.test(msg))};
+        """, ADDON)
+        print(json.dumps(phase, sort_keys=True), file=sys.stderr, flush=True)
+        raise
     print(arm, theme, "save", file=sys.stderr, flush=True)
     screen.key("Control_L", True)
     screen.press("s")
