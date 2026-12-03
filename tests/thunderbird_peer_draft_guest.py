@@ -113,11 +113,21 @@ def launched(args):
         assert retire(child), "test process did not retire"
 
 
+def manager_active(manager):
+    assert manager.poll() is None
+    status = subprocess.check_output(["xprop", "-root", "_NET_SUPPORTING_WM_CHECK"], timeout=3)
+    return b"window id # 0x" in status
+
+
 @contextlib.contextmanager
-def sender_ui(profile):
+def sender_ui(profile, *, manage_windows=False):
     os.environ.update(HOME=str(profile.parent / "home"), XDG_RUNTIME_DIR=str(profile.parent / "runtime"))
-    with launched(["/opt/Xvfb", ":143", "-screen", "0", "1280x960x24", "-nolisten", "tcp"]):
+    with contextlib.ExitStack() as session:
+        session.enter_context(launched(["/opt/Xvfb", ":143", "-screen", "0", "1280x960x24", "-nolisten", "tcp"]))
         wait_for(lambda: Path("/tmp/.X11-unix/X143").exists())
+        if manage_windows:
+            manager = session.enter_context(launched(["/usr/bin/openbox", "--sm-disable"]))
+            wait_for(lambda: manager_active(manager))
         with launched(["dbus-run-session", "--", "/opt/thunderbird/thunderbird", "--no-remote",
                        "--profile", str(profile), "--marionette", "--remote-allow-system-access"]) as client:
             wait_for(lambda: port_open(2828), 30)
@@ -421,7 +431,7 @@ def trial(work, compose):
                 work / name,
             )
 
-        with sender_ui(profile) as (driver, screen):
+        with sender_ui(profile, manage_windows=compose) as (driver, screen):
             directory, original, message_id, uri = click_draft(driver, screen, source, compose)
             assert fetch("before-click")["messages_fetched"] == 0
             screen.click(*driver.page(CENTER, "#send"))

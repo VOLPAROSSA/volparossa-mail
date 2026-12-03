@@ -69,7 +69,7 @@ jobs:
         run: |
           sudo apt-get -c "$ARCHIVE_CONFIG" install -y --no-install-recommends bubblewrap xvfb x11-utils x11-xkb-utils \
             dbus-x11 fonts-dejavu-core libgtk-3-0 libasound2 libdbus-glib-1-2 libxtst6 \
-            libnss3-tools openssl clang libclang-dev pkg-config cmake gcc g++ make libssl-dev protobuf-compiler
+            libnss3-tools openssl openbox clang libclang-dev pkg-config cmake gcc g++ make libssl-dev protobuf-compiler
           bwrap --unshare-user --unshare-pid --unshare-net --cap-drop ALL --ro-bind / / \
             --proc /proc --dev /dev -- /usr/bin/true
           mkdir -p build/display
