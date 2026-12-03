@@ -125,6 +125,7 @@ The peer intake path asks a compatible Core client to retrieve the
 Core publisher key and a minimum publication revision. This Core publication
 uses media type `application/vnd.volparossa.mail-tuf+zip` and contains the feed
 as a ZIP with stored regular files directly under `metadata/` and `targets/`.
+Use a single-disk archive without ZIP64 or archive comments.
 The Core publisher authorizes transport. The separately provisioned TUF root
 authorizes the Mail release.
 

@@ -11,9 +11,11 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+from typing import BinaryIO
 from urllib.parse import urlsplit
 import zipfile
 
@@ -29,6 +31,9 @@ PEER_FEED_TYPE = "application/vnd.volparossa.mail-tuf+zip"
 MAX_PACKAGE_BYTES = 16 * 1024 * 1024
 MAX_FEED_BYTES = MAX_PACKAGE_BYTES + 2 * 1024 * 1024
 MAX_FEED_FILES = 512
+MAX_FEED_DIRECTORY_BYTES = 128 * 1024
+ZIP_END = struct.Struct("<4s4H2IH")
+ZIP64_LOCATOR_BYTES = 20
 MAX_ROOT_BYTES = 512 * 1024
 GIT_REVISION = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -77,11 +82,11 @@ class DirectoryFetcher(FetcherInterface):
 
 
 class ArchiveFetcher(FetcherInterface):
-    def __init__(self, feed: zipfile.ZipFile):
+    def __init__(self, feed: zipfile.ZipFile, expected_files: int):
         self.feed = feed
         members = feed.infolist()
         names = {member.orig_filename for member in members}
-        if (not 0 < len(members) <= MAX_FEED_FILES or len(names) != len(members)
+        if (len(members) != expected_files or len(names) != len(members)
                 or sum(member.file_size for member in members) > MAX_FEED_BYTES):
             raise ReleaseError("invalid Mail update feed archive size or member count")
         if any(not FEED_PATH.fullmatch("/" + member.orig_filename)
@@ -101,6 +106,25 @@ class ArchiveFetcher(FetcherInterface):
             raise exceptions.DownloadHTTPError("update data unavailable", 404) from exc
         except (OSError, zipfile.BadZipFile) as exc:
             raise exceptions.DownloadError("could not read update data from the feed archive") from exc
+
+
+def bound_feed_directory(stream: BinaryIO, length: int) -> int:
+    tail_size = ZIP_END.size + ZIP64_LOCATOR_BYTES
+    if length < tail_size:
+        raise ReleaseError("invalid Mail update feed ZIP directory")
+    stream.seek(-tail_size, os.SEEK_END)
+    tail = stream.read(tail_size)
+    if len(tail) != tail_size:
+        raise ReleaseError("incomplete Mail update feed ZIP directory")
+    signature, disk, directory_disk, disk_files, files, size, offset, comment = ZIP_END.unpack_from(
+        tail, ZIP64_LOCATOR_BYTES,
+    )
+    if (signature != b"PK\x05\x06" or tail.startswith(b"PK\x06\x07") or disk or directory_disk or comment
+            or not 0 < disk_files == files <= MAX_FEED_FILES
+            or not 46 * files <= size <= MAX_FEED_DIRECTORY_BYTES or offset + size != length - ZIP_END.size):
+        raise ReleaseError("invalid Mail update feed ZIP directory")
+    stream.seek(0)
+    return files
 
 
 @dataclass(frozen=True)
@@ -157,9 +181,9 @@ def update_feed(source: Path | PeerFeed, work: Path) -> Iterator[FetcherInterfac
                 or report.get("bytes") != info.st_size
                 or report.get("sha256") != hashlib.file_digest(stream, "sha256").hexdigest()):
             raise ReleaseError("downloaded Mail update feed differs from Core's verified receipt")
-        stream.seek(0)
+        files = bound_feed_directory(stream, info.st_size)
         with zipfile.ZipFile(stream) as archive:
-            yield ArchiveFetcher(archive)
+            yield ArchiveFetcher(archive, files)
 
 
 def signed_release(target: TargetFile, core_revision: str) -> dict:

@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,10 @@ from tuf.api.metadata import MetaFile, Metadata, Root, Snapshot, TargetFile, Tar
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-from mail_update import MAX_FEED_BYTES, PEER_FEED_NAME, PEER_FEED_TYPE, PeerFeed, ReleaseError, TARGET, stage_update
+from mail_update import (
+    MAX_FEED_BYTES, MAX_FEED_FILES, PEER_FEED_NAME, PEER_FEED_TYPE,
+    PeerFeed, ReleaseError, TARGET, stage_update,
+)
 
 CORE = "a" * 40
 SOURCE = "b" * 40
@@ -132,6 +136,24 @@ class MailUpdate(unittest.TestCase):
                     self.stage_peer(self.zip_feed(extra=path))
                 self.assertFalse((self.state / "staged.json").exists())
         self.assertFalse((self.root / "outside").exists())
+
+    def test_feed_directory_is_bounded_before_zipfile_parses_members(self):
+        self.publish(1, 1, b"authorized package")
+        existing = self.zip_feed()
+        malformed_size = bytearray(existing)
+        struct.pack_into("<I", malformed_size, len(malformed_size) - 10, 0x7FFFFFFF)
+        zip64 = bytearray(existing)
+        zip64[-42:-38] = b"PK\x06\x07"
+        memory = io.BytesIO()
+        with zipfile.ZipFile(memory, "w") as archive:
+            for index in range(MAX_FEED_FILES + 1):
+                archive.writestr(f"metadata/{index}.json", b"")
+        for payload in (bytes(malformed_size), bytes(zip64), memory.getvalue()):
+            with patch("mail_update.zipfile.ZipFile") as parse:
+                with self.assertRaisesRegex(ReleaseError, "feed ZIP directory"):
+                    self.stage_peer(payload)
+                parse.assert_not_called()
+        self.assertFalse((self.state / "staged.json").exists())
 
     def test_receipt_only_follows_exact_verified_bytes(self):
         old = b"previous paired Mail test artifact"
