@@ -107,7 +107,7 @@ def stage_payload(inputs: PackageInputs, staging: Path) -> str:
         target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         target.write_bytes(body)
         target.chmod(0o755 if name == HOST_MEMBER else 0o644)
-    for name in ("mail_core_setup.py", "mail_core_socket.py"):
+    for name in ("mail_core_setup.py", "mail_core_socket.py", "mail_first_launch.py", "mail_managed_install.py"):
         shutil.copyfile(ROOT / "scripts" / name, app / "scripts" / name)
     runtime = staging / "usr/lib/volparossa-mail/runtime"
     runtime.mkdir(mode=0o755)
@@ -137,7 +137,7 @@ def stage_payload(inputs: PackageInputs, staging: Path) -> str:
         version = json.loads(addon.read("manifest.json"))["version"]
     if re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version) is None:
         raise PackageInputError("addon_version_unsupported")
-    return version + "-1"
+    return version + "-2"
 
 
 def build(inputs: PackageInputs, output: Path, epoch: int) -> None:

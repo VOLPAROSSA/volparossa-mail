@@ -20,6 +20,13 @@ on:
       - 'scripts/peer_draft_install.py'
       - 'scripts/mail_core_setup.py'
       - 'scripts/mail_core_socket.py'
+      - 'scripts/mail_first_launch.py'
+      - 'scripts/mail_managed_install.py'
+      - 'scripts/thunderbird_import_ui.py'
+      - 'scripts/smoke_stalwart.py'
+      - 'scripts/smoke_thunderbird_stalwart.py'
+      - 'tests/test_mail_first_launch.py'
+      - 'tests/debian_first_launch_gui.py'
       - 'integration/signal-mail/**'
       - 'integration/peer-mail/**'
       - 'extensions/volparossa-peer-draft/**'
@@ -49,6 +56,8 @@ jobs:
           persist-credentials: false
       - name: Check archive boundaries and non-writing preview
         run: python3 -B -m unittest discover -s tests -p test_debian_package.py -v
+      - name: Check owner enrollment, interrupted preparation and refusal paths
+        run: python3 -B -m unittest discover -s tests -p test_mail_first_launch.py -v
       - name: Acquire the pinned original archives
         run: |
           set -euo pipefail
@@ -92,7 +101,7 @@ jobs:
           test "$(dpkg-deb --field build/debian-output/first.deb Architecture)" = amd64
           dpkg-deb --field build/debian-output/first.deb Depends | grep -F 'volparossa-core-apps (= 1)'
           version=$(dpkg-deb --field build/debian-output/first.deb Version)
-          [[ "$version" =~ ^[0-9]+([.][0-9]+){1,3}-1$ ]]
+          test "$version" = "$(jq -er .version extensions/volparossa-peer-draft/manifest.json)-2"
           target="volparossa-mail_${version}_amd64.deb"
           mv build/debian-output/first.deb "build/debian-output/$target"
           (cd build/debian-output && sha256sum "$target" > "$target.sha256")
@@ -103,30 +112,61 @@ jobs:
           dependencies=$(python3 -B packaging/mail_debian.py | jq -er .depends)
           dependencies="${dependencies#volparossa, volparossa-core-apps (= 1), }"
           packages=$(sed 's/ ([^)]*)//g; s/,/ /g' <<<"$dependencies")
-          docker build --tag volparossa-mail-debian-proof --build-arg "RUNTIME_PACKAGES=$packages" - <<'DOCKERFILE'
+          mkdir -m 0700 build/debian-output/image
+          ln "build/debian-output/$MAIL_DEBIAN_PACKAGE" build/debian-output/image/mail.deb
+          docker build --tag volparossa-mail-debian-proof --build-arg "RUNTIME_PACKAGES=$packages" \
+            -f - build/debian-output/image <<'DOCKERFILE'
           FROM debian:13-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
           ARG RUNTIME_PACKAGES
           RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $RUNTIME_PACKAGES \
-              && rm -rf /var/lib/apt/lists/*
+              dbus-x11 xauth xvfb xdotool scrot \
+              && rm -rf /var/lib/apt/lists/* \
+              && useradd --create-home --uid 10001 --user-group mail-owner \
+              && install -d -m 0700 -o mail-owner -g mail-owner /run/user/10001
+          COPY mail.deb /tmp/mail.deb
+          RUN dpkg --unpack /tmp/mail.deb && rm /tmp/mail.deb
           DOCKERFILE
       - name: Verify the shipped private runtimes without network access
         run: |
           set -euo pipefail
-          mkdir -m 0700 build/debian-output/extracted
-          dpkg-deb --extract "build/debian-output/$MAIL_DEBIAN_PACKAGE" build/debian-output/extracted
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
-            --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev \
-            -v "$PWD/build/debian-output/extracted:/candidate:ro" volparossa-mail-debian-proof \
+            --user mail-owner --tmpfs /tmp:rw,nosuid,nodev volparossa-mail-debian-proof \
             /bin/sh -euc '
               export HOME=/tmp/mail-owner MOZ_CRASHREPORTER_DISABLE=1 MOZ_CRASHREPORTER_NO_REPORT=1
               mkdir -m 0700 "$HOME"
-              runtime=/candidate/usr/lib/volparossa-mail
+              runtime=/usr/lib/volparossa-mail
               test "$("$runtime/runtime/node/bin/node" --version)" = v24.19.0
               "$runtime/runtime/node/bin/node" --input-type=module -e \
                 "const signal = await import(process.argv[1]); if (typeof signal.PrivateKey.generate !== \"function\") process.exit(1)" \
                 "$runtime/app/integration/signal-mail/node_modules/@signalapp/libsignal-client/dist/index.js"
               "$runtime/runtime/thunderbird/thunderbird" --version | grep -F "Thunderbird 157.0"
             '
+      - name: Open the unpacked Mail package on the isolated owner's X11 display
+        run: |
+          set -euo pipefail
+          mkdir -m 0700 build/desktop-proof
+          sudo -n install -d -m 0755 -o 10001 -g 10001 build/desktop-proof/screenshot
+          docker run --rm --init --network none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --user mail-owner --shm-size 256m --tmpfs /tmp:rw,nosuid,nodev,size=256m \
+            --tmpfs /home/mail-owner:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 \
+            --tmpfs /run/user/10001:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 \
+            --env HOME=/home/mail-owner --env XDG_RUNTIME_DIR=/run/user/10001 \
+            --env GDK_BACKEND=x11 --env MOZ_CRASHREPORTER_DISABLE=1 \
+            --mount "type=bind,src=$PWD/tests/debian_first_launch_gui.py,dst=/qa/debian_first_launch_gui.py,readonly" \
+            --mount "type=bind,src=$PWD/scripts/thunderbird_import_ui.py,dst=/qa/thunderbird_import_ui.py,readonly" \
+            --mount "type=bind,src=$PWD/scripts/smoke_stalwart.py,dst=/qa/smoke_stalwart.py,readonly" \
+            --mount "type=bind,src=$PWD/scripts/smoke_thunderbird_stalwart.py,dst=/qa/smoke_thunderbird_stalwart.py,readonly" \
+            --mount "type=bind,src=$PWD/build/desktop-proof/screenshot,dst=/evidence" \
+            volparossa-mail-debian-proof xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' \
+            dbus-run-session -- python3 -B /qa/debian_first_launch_gui.py | tee build/desktop-proof/actions.log
+      - name: Retain the desktop actions and outcome
+        if: always() && hashFiles('build/desktop-proof/actions.log') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mail-first-launch-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: build/desktop-proof/
+          if-no-files-found: error
+          retention-days: 7
       - name: Record the verified candidate boundaries
         run: |
           set -euo pipefail
@@ -139,7 +179,7 @@ jobs:
               debian_13_runtime:true, node_version:"24.19.0", thunderbird_version:"157.0",
               signal_import:true, explicit_profile_required:true, maintainer_scripts:false,
               copyright_retained:true,
-              core_connection_verified:false, native_first_launch_verified:false}' \
+              core_connection_verified:false, native_first_launch_verified:true}' \
             > build/debian-output/package-proof.json
       - name: Preserve the candidate and runtime receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

@@ -23,12 +23,12 @@ python3 -B packaging/mail_debian.py --build \
   --thunderbird-archive "$INPUT/thunderbird.tar.xz" \
   --node-archive "$INPUT/node.tar.xz" \
   --npm-archives "$INPUT/npm" \
-  --output "$OUTPUT/volparossa-mail_0.1.7-1_amd64.deb" \
+  --output "$OUTPUT/volparossa-mail_0.1.7-2_amd64.deb" \
   --source-date-epoch "$SOURCE_DATE_EPOCH"
 ```
 
-The source XPI determines the application version. Debian revision `1`
-identifies this candidate layout. The established paired archive retains its
+The source XPI determines the application version. Debian revision `2`
+identifies the package with first-launch enrollment. The established paired archive retains its
 original member inventory. The separate setup scripts are added during outer
 Debian packaging.
 
@@ -41,12 +41,34 @@ The locked libsignal npm archive omits its license text. The package supplies
 the unchanged upstream license from its exact release commit, records its
 source in `libsignal-license.json` and verifies that license before staging.
 
-The candidate has no maintainer scripts. Application first launch uses an
-explicitly selected existing owner-private profile directory.
+The candidate has no maintainer scripts. Application first launch enrolls an
+explicitly selected fresh owner-private profile directory. A recorded profile
+can be opened again with its data preserved.
 
 ```sh
 volparossa-mail --profile "$MAIL_PROFILE"
 ```
+
+Enrollment keeps its owner-private state beside the selected profile, in a
+directory named `.volparossa-mail-` followed by a profile-path hash. It binds
+that state to the profile's directory identity and provides separate HOME,
+configuration, data and cache directories for the application.
+The native host registration uses that application HOME and the packaged Node
+executable.
+
+The prepared profile enables `toolkit.policies.perUserDir`. The pinned Gecko
+implementation reads its local extension policy from
+`/run/user/UID/thunderbird/policies.json`. A differing existing runtime policy
+stops preparation. Repeated preparation and recovery after interruption reuse
+the recorded profile and exact native registration.
+[Pinned policy implementation](https://hg.mozilla.org/releases/mozilla-release/raw-file/8eb25af4acf031ab1e06abf1a912275083c820ed/toolkit/components/enterprisepolicies/EnterprisePoliciesParent.sys.mjs)
+
+To prepare the enrollment separately from application startup, use
+`volparossa-mail --profile "$MAIL_PROFILE" --prepare-only`. Its
+`state: prepared` result describes the local files and registration. The [package workflow](../.github/workflows/mail-debian-package.yml) separately runs
+the packaged launcher on a disposable Debian 13 X11 display with networking isolated.
+It checks the visible private Thunderbird process, the active paired extension in
+the selected profile, the installed XPI bytes and the packaged native host registration.
 
 The private runtime operates beside an existing Thunderbird installation.
 Shared-Core setup is available at
@@ -54,9 +76,8 @@ Shared-Core setup is available at
 Native registration can select the packaged Node executable at
 `/usr/lib/volparossa-mail/runtime/node/bin/node`.
 
-This candidate still requires verified first-launch registration and account
-setup, an authorized Core distribution and installation flow, integrated
-Debian runtime testing and a separate release decision.
+The desktop check uses a synthetic owner and a fresh profile. Account setup,
+live shared-Core attachment and distribution each require separate evidence.
 
 The Node archive digest comes from the official versioned checksum manifest.
 [Node checksums](https://nodejs.org/dist/v24.19.0/SHASUMS256.txt)
