@@ -1,38 +1,10 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: GPL-3.0-only
 
-import argparse
-import os
-from pathlib import Path
-import stat
 import sys
 
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Open packaged Mail with an explicitly chosen private profile")
-    parser.add_argument("--profile", required=True, type=Path)
-    args = parser.parse_args()
-    if os.getuid() == 0 or os.getuid() != os.geteuid():
-        parser.error("run Mail from the desktop owner's account")
-    profile = args.profile
-    try:
-        info = profile.lstat()
-        safe = (profile.is_absolute() and profile.resolve(strict=True) == profile
-                and stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
-                and stat.S_IMODE(info.st_mode) == 0o700)
-    except OSError:
-        safe = False
-    if not safe:
-        parser.error("choose an existing canonical owner-private profile directory")
-    sys.path.insert(0, "/usr/lib/volparossa-mail/app/scripts")
-    from mail_core_setup import private_parent
-    try:
-        private_parent(profile)
-    except (OSError, ValueError):
-        parser.error("the selected profile has a replaceable or foreign-owned ancestor")
-    binary = "/usr/lib/volparossa-mail/runtime/thunderbird/thunderbird"
-    os.execv(binary, [binary, "--no-remote", "--profile", str(profile)])
-
+sys.path.insert(0, "/usr/lib/volparossa-mail/app/scripts")
+from mail_first_launch import main
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
