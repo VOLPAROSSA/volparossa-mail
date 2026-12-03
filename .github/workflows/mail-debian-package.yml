@@ -1,0 +1,139 @@
+name: Mail Debian candidate
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/mail-debian-package.yml'
+      - 'packaging/mail_debian.py'
+      - 'packaging/verified_archives.py'
+      - 'packaging/node-linux-x64.json'
+      - 'packaging/volparossa-mail'
+      - 'packaging/README.md'
+      - 'scripts/peer_draft_install.py'
+      - 'scripts/mail_core_setup.py'
+      - 'scripts/mail_core_socket.py'
+      - 'integration/signal-mail/**'
+      - 'integration/peer-mail/**'
+      - 'extensions/volparossa-peer-draft/**'
+      - 'tests/test_debian_package.py'
+      - 'third_party/thunderbird-extension-smoke.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check archive boundaries and non-writing preview
+        run: python3 -B -m unittest discover -s tests -p test_debian_package.py -v
+      - name: Acquire the pinned original archives
+        run: |
+          set -euo pipefail
+          mkdir -m 0700 -p build/debian-input/npm build/debian-output
+          python3 -B scripts/peer_draft_install.py bundle build/debian-input/paired.tar.gz
+          url=$(jq -er .runtime_inputs.distribution_url third_party/thunderbird-extension-smoke.json)
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 --max-time 300 \
+            --max-filesize 86576560 --output build/debian-input/thunderbird.tar.xz "$url"
+          url=$(jq -er .url packaging/node-linux-x64.json)
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 --max-time 300 \
+            --max-filesize 31633904 --output build/debian-input/node.tar.xz "$url"
+          jq -er '.packages | to_entries[] | select(.key != "") | .value.resolved' \
+            integration/signal-mail/package-lock.json > build/debian-input/npm-urls.txt
+          while IFS= read -r url; do
+            [[ "$url" == https://registry.npmjs.org/* ]]
+            curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 --max-time 300 \
+              --max-filesize 268435456 --output "build/debian-input/npm/${url##*/}" "$url"
+          done < build/debian-input/npm-urls.txt
+      - name: Build the same deterministic candidate twice
+        run: |
+          set -euo pipefail
+          epoch=$(git show -s --format=%ct HEAD)
+          for pass in first second; do
+            python3 -B packaging/mail_debian.py --build \
+              --paired-bundle "$PWD/build/debian-input/paired.tar.gz" \
+              --thunderbird-archive "$PWD/build/debian-input/thunderbird.tar.xz" \
+              --node-archive "$PWD/build/debian-input/node.tar.xz" \
+              --npm-archives "$PWD/build/debian-input/npm" \
+              --output "$PWD/build/debian-output/$pass.deb" --source-date-epoch "$epoch"
+          done
+          cmp build/debian-output/first.deb build/debian-output/second.deb
+          dpkg-deb --control build/debian-output/first.deb build/debian-output/control
+          test "$(find build/debian-output/control -type f | wc -l)" = 1
+          test -f build/debian-output/control/control
+          test "$(dpkg-deb --field build/debian-output/first.deb Package)" = volparossa-mail
+          test "$(dpkg-deb --field build/debian-output/first.deb Architecture)" = amd64
+          dpkg-deb --field build/debian-output/first.deb Depends | grep -F 'volparossa-core-apps (= 1)'
+          version=$(dpkg-deb --field build/debian-output/first.deb Version)
+          [[ "$version" =~ ^[0-9]+([.][0-9]+){1,3}-1$ ]]
+          target="volparossa-mail_${version}_amd64.deb"
+          mv build/debian-output/first.deb "build/debian-output/$target"
+          (cd build/debian-output && sha256sum "$target" > "$target.sha256")
+          printf 'MAIL_DEBIAN_PACKAGE=%s\n' "$target" >> "$GITHUB_ENV"
+      - name: Prepare the disposable Debian 13 runtime
+        run: |
+          set -euo pipefail
+          dependencies=$(python3 -B packaging/mail_debian.py | jq -er .depends)
+          dependencies="${dependencies#volparossa, volparossa-core-apps (= 1), }"
+          packages=$(sed 's/ ([^)]*)//g; s/,/ /g' <<<"$dependencies")
+          docker build --tag volparossa-mail-debian-proof --build-arg "RUNTIME_PACKAGES=$packages" - <<'DOCKERFILE'
+          FROM debian:13-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+          ARG RUNTIME_PACKAGES
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $RUNTIME_PACKAGES \
+              && rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+      - name: Verify the shipped private runtimes without network access
+        run: |
+          set -euo pipefail
+          mkdir -m 0700 build/debian-output/extracted
+          dpkg-deb --extract "build/debian-output/$MAIL_DEBIAN_PACKAGE" build/debian-output/extracted
+          docker run --rm --network none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev \
+            -v "$PWD/build/debian-output/extracted:/candidate:ro" volparossa-mail-debian-proof \
+            /bin/sh -euc '
+              export HOME=/tmp/mail-owner MOZ_CRASHREPORTER_DISABLE=1 MOZ_CRASHREPORTER_NO_REPORT=1
+              mkdir -m 0700 "$HOME"
+              runtime=/candidate/usr/lib/volparossa-mail
+              test "$("$runtime/runtime/node/bin/node" --version)" = v24.19.0
+              "$runtime/runtime/node/bin/node" --input-type=module -e \
+                "const signal = await import(process.argv[1]); if (typeof signal.PrivateKey.generate !== \"function\") process.exit(1)" \
+                "$runtime/app/integration/signal-mail/node_modules/@signalapp/libsignal-client/dist/index.js"
+              "$runtime/runtime/thunderbird/thunderbird" --version | grep -F "Thunderbird 157.0"
+            '
+      - name: Record the verified candidate boundaries
+        run: |
+          set -euo pipefail
+          package="build/debian-output/$MAIL_DEBIAN_PACKAGE"
+          jq -n --arg revision "$(git rev-parse HEAD)" --arg sha "$(sha256sum "$package" | cut -d" " -f1)" \
+            --arg paired "$(sha256sum build/debian-input/paired.tar.gz | cut -d" " -f1)" \
+            --argjson bytes "$(stat -c %s "$package")" \
+            '{version:1, source_revision:$revision, package_sha256:$sha, package_bytes:$bytes,
+              paired_archive_sha256:$paired, deterministic_rebuild:true, separate_private_runtimes:true,
+              debian_13_runtime:true, node_version:"24.19.0", thunderbird_version:"157.0",
+              signal_import:true, explicit_profile_required:true, maintainer_scripts:false,
+              core_connection_verified:false, native_first_launch_verified:false}' \
+            > build/debian-output/package-proof.json
+      - name: Preserve the candidate and runtime receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mail-debian-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            build/debian-output/volparossa-mail_*.deb
+            build/debian-output/volparossa-mail_*.deb.sha256
+            build/debian-output/package-proof.json
+          if-no-files-found: error
+          retention-days: 7
