@@ -191,10 +191,19 @@ def exercise(driver: Marionette, display: Display, xpi: Path,
     driver.command("Addon:Uninstall", id=ADDON)
     if paired_xpi is not None:
         wait_for(lambda: not driver.chrome("return !!document.querySelector(arguments[0])", button))
+        review_uri = driver.chrome("""
+            const {ExtensionParent} = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+            return ExtensionParent.GlobalManager.getExtension(arguments[0]).getURL("draft.html");
+        """, PAIRED_ADDON)
         display.click(*driver.chrome(CENTER, paired_button))
-        wait_for(lambda: driver.chrome("const uri = document.getElementById('tabmail')?.currentTabInfo?.browser?"
-                                       ".currentURI.spec; return uri?.startsWith('moz-extension:') && "
-                                       "uri.includes('/draft.html?tab=');"))
+        wait_for(lambda: driver.chrome("""
+            const uri = document.getElementById("tabmail")?.currentTabInfo?.browser?.currentURI.spec;
+            if (!uri?.startsWith("moz-extension:")) return false;
+            const page = new URL(uri);
+            page.search = "";
+            page.hash = "";
+            return page.href === arguments[0];
+        """, review_uri))
         wait_for(lambda: driver.page("return document.title === 'Send to a paired contact' && "
                                      "document.querySelector('#send')?.disabled === true"))
         receipt["paired_addon_coexists"] = True
