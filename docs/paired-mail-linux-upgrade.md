@@ -110,6 +110,26 @@ python -I -B scripts/mail_update.py \
 
 The package and its receipt are written to the owner-only state directory.
 Keep that directory to preserve the trusted metadata and release sequence.
-Production root enrollment, peer distribution and automatic activation are
-separate implementation steps. Use the manual upgrade above for released
-archives.
+
+The peer intake path asks a compatible Core client to retrieve the
+`volparossa-mail-linux-x86_64-alpha-update` publication. It takes an explicit
+Core publisher key and a minimum publication revision. This Core publication
+uses media type `application/vnd.volparossa.mail-tuf+zip` and contains the feed
+as a ZIP with stored regular files directly under `metadata/` and `targets/`.
+Use a single-disk archive without ZIP64 or archive comments.
+The Core publisher authorizes transport. The separately provisioned TUF root
+authorizes the Mail release.
+
+```sh
+python -I -B scripts/mail_update.py \
+  --trusted-root "$TRUSTED_ROOT" --state "$UPDATE_STATE" \
+  --core-revision "$CORE_REVISION" --min-sequence "$MINIMUM_MAIL_SEQUENCE" \
+  --peer-publisher "$FEED_PUBLISHER_KEY" --peer-min-revision "$MINIMUM_FEED_REVISION" \
+  --core-cli "$CORE_CLI" --control-socket "$CORE_CONTROL_SOCKET" --peer-cache "$FEED_CACHE"
+```
+
+Core must support the named download options `--expected-content-type` and
+`--max-object-bytes`. Supply a new agent cache path or pass
+`--reuse-peer-cache` to reopen the same cache. Production root enrollment,
+authorized publication and automatic activation are separate implementation
+steps. Use the manual upgrade above for released archives.
