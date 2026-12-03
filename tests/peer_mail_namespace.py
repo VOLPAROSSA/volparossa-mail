@@ -123,9 +123,13 @@ def run(args):
                 cmd.append("--managed-upgrade")
             if args.managed_feed:
                 cmd.extend(("--managed-selector-python", str(python), "--managed-core-revision", args.managed_core_revision))
+                if args.managed_recovery:
+                    cmd.append("--managed-recovery")
         elif args.compose:
             cmd.append("--compose")
         timeout = 150 if args.upgrade_from else 100 if args.compose_review else 360 if args.compose else 300
+        if args.managed_recovery:
+            timeout = 240
         result = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, timeout=timeout,
                                 preexec_fn=lambda: os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2]))
         receipt = json.loads(result.stdout)
@@ -136,6 +140,15 @@ def run(args):
             assert receipt["observed_startup_health_failure_and_recheck"] is True
             assert receipt["other_profile_health_refused"] is True
             assert receipt["preserved_draft_and_previous_package"] is True
+            if args.managed_recovery:
+                recovery = receipt["signed_recovery"]
+                assert all(recovery[field] is True for field in (
+                    "faulty_package_failed_startup",
+                    "ordinary_update_refused_when_failed", "wrong_recovery_refused", "paused_recovery_resumed",
+                    "pending_recovery_blocks_ordinary_update", "recovery_installed_and_healthy", "successor_installed_and_healthy",
+                ))
+                assert recovery["failed_release_sha256"] == recovery["recovery_for"]
+                assert recovery["failed_release_sha256"] != receipt["release_sha256"]
             return receipt
         if args.compose_review:
             assert all(receipt[key] is True for key in
@@ -174,6 +187,7 @@ if __name__ == "__main__":
     parser.add_argument("--managed-feed", type=Path, help="verify and select the signed update inside the Thunderbird guest")
     parser.add_argument("--update-python", type=Path, help="runner-local Python with verified update dependencies")
     parser.add_argument("--managed-core-revision", help="enrolled Core source revision for the signed guest trial")
+    parser.add_argument("--managed-recovery", action="store_true", help="exercise signed recovery after native health failure")
     for name in ("node", "thunderbird-archive", "xvfb"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--stalwart", type=Path)
@@ -188,4 +202,6 @@ if __name__ == "__main__":
     if args.managed_feed or args.update_python or args.managed_core_revision:
         if not (args.managed_feed and args.update_python and args.managed_core_revision and args.upgrade_from) or args.managed_upgrade:
             parser.error("the managed selector requires the feed, Python, Core revision and original package")
+    if args.managed_recovery and not args.managed_feed:
+        parser.error("--managed-recovery requires --managed-feed")
     print(json.dumps(run(args), sort_keys=True))

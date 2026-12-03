@@ -131,7 +131,8 @@ jobs:
           offline=(sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs)
           "${offline[@]}" "$UPDATE_PYTHON" -I -B tests/update/mail_feed_fixture.py \
             --bundle "$archive" --output "$authority" --source-revision "$revision" \
-            --core-revision "$PAIRED_CORE_REVISION" --authorize-managed
+            --core-revision "$PAIRED_CORE_REVISION" --authorize-managed --recovery-offers
+          cp "$authority/recovery-offers.json" build/managed-recovery-offers.json
           prepared=$("${offline[@]}" "$UPDATE_PYTHON" -I -B scripts/mail_update.py \
             --trusted-root "$authority/root.json" --feed "$authority/feed" --state "$state" \
             --core-revision "$PAIRED_CORE_REVISION" --min-sequence 1 --prepare-package)
@@ -165,7 +166,7 @@ jobs:
             --bundle-root build/paired-mail-linux --node "$(command -v node)" \
             --upgrade-from build/previous-paired-mail \
             --managed-feed "$RUNNER_TEMP/managed-mail-feed" --update-python "$UPDATE_PYTHON" \
-            --managed-core-revision "$PAIRED_CORE_REVISION" \
+            --managed-core-revision "$PAIRED_CORE_REVISION" --managed-recovery \
             --thunderbird-archive build/thunderbird.tar.xz --xvfb /usr/bin/Xvfb \
             > build/managed-select.json
           jq -es '.[0].managed_protocol == 1 and .[0].sha256 == .[1].release_sha256
@@ -176,6 +177,23 @@ jobs:
             and .[1].other_profile_health_refused
             and .[1].preserved_draft_and_previous_package' \
             build/managed-update-stage.json build/managed-select.json
+          jq -es '.[0] as $offers | .[1].signed_recovery as $proof |
+            $proof.faulty_package_failed_startup
+            and $proof.ordinary_update_refused_when_failed and $proof.wrong_recovery_refused
+            and $proof.paused_recovery_resumed and $proof.pending_recovery_blocks_ordinary_update
+            and $proof.recovery_installed_and_healthy and $proof.successor_installed_and_healthy
+            and $proof.failed_release_sha256 == $offers.faulty.sha256
+            and $proof.failed_xpi_sha256 == $offers.faulty.xpi_sha256
+            and $proof.failed_version == $offers.faulty.addon_version
+            and $proof.recovery_for == $proof.failed_release_sha256
+            and $proof.recovery_for == $offers.recovery.recovery_for
+            and $proof.recovery_release_sha256 == $offers.recovery.sha256
+            and $proof.recovery_xpi_sha256 == $offers.recovery.xpi_sha256
+            and $proof.recovery_version == $offers.recovery.addon_version
+            and $proof.successor_release_sha256 == $offers.successor.sha256
+            and $proof.successor_xpi_sha256 == $offers.successor.xpi_sha256
+            and $proof.successor_version == $offers.successor.addon_version' \
+            build/managed-recovery-offers.json build/managed-select.json
 
       - name: Keep the native draft review receipt
         if: ${{ !cancelled() && hashFiles('build/compose-review.json') != '' }}
@@ -187,6 +205,7 @@ jobs:
             build/managed-upgrade.json
             build/managed-update-stage.json
             build/managed-select.json
+            build/managed-recovery-offers.json
             build/volparossa-paired-mail-linux.tar.gz.sha256
           if-no-files-found: error
           retention-days: 14

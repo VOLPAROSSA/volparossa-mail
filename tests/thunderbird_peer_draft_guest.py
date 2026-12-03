@@ -556,7 +556,107 @@ def verify_other_profile_cannot_report_health(work, profile, installed, version)
         assert reply == {"status": "unconfirmed"}, reply
 
 
-def managed_selection(work, update_python, core_revision):
+def wait_managed_health(store, status_check, expected):
+    health = store / "current/health.json"
+    release = json.loads((store / "current/release.json").read_bytes())
+    installed_sha = digest((store / "current/package" / PREVIOUS_XPI.name).read_bytes())
+    try:
+        wait_for(lambda: health.exists() and json.loads(health.read_bytes())["result"] == expected, 30)
+    except TimeoutError:
+        status = json.loads(subprocess.check_output(status_check, timeout=10))
+        raise AssertionError(f"expected startup health {expected}, observed {status['state']}") from None
+    status = json.loads(subprocess.check_output(status_check, timeout=10))
+    assert status["state"] == f"health_check_{expected}"
+    assert status["release_sha256"] == release["sha256"] and status["xpi_sha256"] == installed_sha
+
+
+def signed_recovery_trial(work, update, uri):
+    profile, store = work / "profile", work / "managed-mail"
+    current, health = store / "current/package", store / "current/health.json"
+    installed = current / PREVIOUS_XPI.name
+    status_check = [update[0], "-I", "-B", ROOT / "scripts/mail_managed_install.py", "--root", store, "--status"]
+    good_protocol = (current / "integration/signal-mail/protocol.mjs").read_bytes()
+
+    def offer(name):
+        command = list(update)
+        command[command.index("--feed") + 1] = Path("/opt/managed-mail-feed/offers") / name
+        return subprocess.run(command, capture_output=True, timeout=35)
+
+    def select_offer(name, sequence):
+        selected = offer(name)
+        assert selected.returncode == 0, selected.stderr.decode(errors="replace")[-1500:]
+        release = json.loads(selected.stdout)
+        assert release["state"] == "selected" and release["sequence"] == sequence
+        assert not health.exists()
+        return release
+
+    def verify_startup(expected):
+        version = addon_version(installed)
+        installed_sha = digest(installed.read_bytes())
+        with sender_ui(profile, manage_windows=True) as (driver, screen):
+            assert verify_managed_bundle(driver, profile, installed, version) == installed_sha
+            wait_managed_health(store, status_check, expected)
+            review_upgraded_draft(driver, screen, uri, version)
+        return version, installed_sha
+
+    failed_release = select_offer("faulty", 2)
+    failed_version, failed_xpi_sha = verify_startup("failed")
+    assert (current / "integration/signal-mail/protocol.mjs").read_bytes() == (
+        good_protocol + b"\nthrow new Error('synthetic runtime fault');\n"
+    )
+    failed_record = (store / "current/release.json").read_bytes()
+    failed_health = health.read_bytes()
+
+    def refused_offer(name, reason):
+        refused = offer(name)
+        assert refused.returncode == 1 and refused.stderr.strip() == (
+            "Mail update refused: " + reason
+        ).encode(), refused.stderr.decode(errors="replace")[-1500:]
+        assert (store / "current/release.json").read_bytes() == failed_record
+        assert health.read_bytes() == failed_health
+        assert digest(installed.read_bytes()) == failed_xpi_sha
+
+    refused_offer("normal", "the selected Mail release has not passed its health check")
+    refused_offer("wrong-recovery", "the signed recovery does not match the selected Mail release")
+    pause = store / "paused"
+    pause.touch(mode=0o600)
+    try:
+        refused_offer("recovery", "managed Mail activation is paused")
+        paused = json.loads(subprocess.check_output(status_check, timeout=10))
+        assert paused["state"] == "health_check_failed" and paused["paused"] is True
+    finally:
+        pause.unlink()
+    recovery_release = select_offer("recovery", 5)
+    assert recovery_release["recovery_for"] == failed_release["sha256"]
+    assert (current / "integration/signal-mail/protocol.mjs").read_bytes() == good_protocol
+    pending = offer("successor")
+    assert pending.returncode == 1 and pending.stderr.strip() == (
+        b"Mail update refused: the selected Mail release has not passed its health check"
+    ), pending.stderr.decode(errors="replace")[-1500:]
+    assert json.loads(subprocess.check_output(status_check, timeout=10))["release_sha256"] == recovery_release["sha256"]
+    recovery_version, recovery_xpi_sha = verify_startup("passed")
+    retained = store / f"previous-for-{recovery_release['sha256']}"
+    assert (retained / "release.json").read_bytes() == failed_record
+    assert (retained / "health.json").read_bytes() == failed_health
+    assert digest((retained / "package" / PREVIOUS_XPI.name).read_bytes()) == failed_xpi_sha
+    successor_release = select_offer("successor", 6)
+    assert "recovery_for" not in successor_release
+    successor_version, successor_xpi_sha = verify_startup("passed")
+    return {
+        "faulty_package_failed_startup": True,
+        "ordinary_update_refused_when_failed": True, "wrong_recovery_refused": True,
+        "paused_recovery_resumed": True, "pending_recovery_blocks_ordinary_update": True,
+        "recovery_installed_and_healthy": True, "successor_installed_and_healthy": True,
+        "failed_release_sha256": failed_release["sha256"], "failed_xpi_sha256": failed_xpi_sha,
+        "failed_version": failed_version,
+        "recovery_release_sha256": recovery_release["sha256"], "recovery_for": recovery_release["recovery_for"],
+        "recovery_xpi_sha256": recovery_xpi_sha, "recovery_version": recovery_version,
+        "successor_release_sha256": successor_release["sha256"], "successor_xpi_sha256": successor_xpi_sha,
+        "successor_version": successor_version,
+    }
+
+
+def managed_selection(work, update_python, core_revision, *, signed_recovery=False):
     from mail_managed_install import SIGNAL_MODULE
 
     home, profile, owner = prepare_review_profile(work)
@@ -609,20 +709,10 @@ def managed_selection(work, update_python, core_revision):
     assert json.loads(subprocess.check_output(status_check, timeout=10))["state"] == "selected"
     health = store / "current/health.json"
 
-    def wait_health(expected):
-        try:
-            wait_for(lambda: health.exists() and json.loads(health.read_bytes())["result"] == expected, 30)
-        except TimeoutError:
-            status = json.loads(subprocess.check_output(status_check, timeout=10))
-            raise AssertionError(f"expected startup health {expected}, observed {status['state']}") from None
-        status = json.loads(subprocess.check_output(status_check, timeout=10))
-        assert status["state"] == f"health_check_{expected}"
-        assert status["release_sha256"] == release["sha256"] and status["xpi_sha256"] == installed_sha
-
     with sender_ui(profile, manage_windows=True) as (driver, screen):
         version = addon_version(installed)
         installed_sha = verify_managed_bundle(driver, profile, installed, version)
-        wait_health("passed")
+        wait_managed_health(store, status_check, "passed")
         review_upgraded_draft(driver, screen, uri, version)
     last_health = health.read_bytes()
     verify_other_profile_cannot_report_health(work, profile, installed, version)
@@ -633,14 +723,16 @@ def managed_selection(work, update_python, core_revision):
     try:
         with sender_ui(profile) as (driver, _):
             verify_managed_bundle(driver, profile, installed, version)
-            wait_health("failed")
+            wait_managed_health(store, status_check, "failed")
     finally:
         unavailable.rename(module)
     with sender_ui(profile, manage_windows=True) as (driver, screen):
         verify_managed_bundle(driver, profile, installed, version)
-        wait_health("passed")
+        wait_managed_health(store, status_check, "passed")
         review_upgraded_draft(driver, screen, uri, version)
-    previous = store / f"previous-for-{release['sha256']}" / "package"
+    primary_release, primary_xpi_sha, primary_version = release, installed_sha, version
+    recovery_receipt = signed_recovery_trial(work, update, uri) if signed_recovery else None
+    previous = store / f"previous-for-{primary_release['sha256']}" / "package"
     assert (previous / PREVIOUS_XPI.name).read_bytes() == before_xpi
     assert (previous / "integration/peer-mail/thunderbird-host.py").read_bytes() == before_host
     assert manifest.read_bytes() == before_registration and manifest.with_suffix(".node").readlink() == before_node
@@ -649,8 +741,9 @@ def managed_selection(work, update_python, core_revision):
             "stable_policy_installed_selected_xpi": True,
             "observed_startup_health_failure_and_recheck": True,
             "other_profile_health_refused": True,
-            "preserved_draft_and_previous_package": True, "release_sha256": release["sha256"],
-            "policy_installed_xpi_sha256": installed_sha, "selected_version": version}
+            "preserved_draft_and_previous_package": True, "release_sha256": primary_release["sha256"],
+            "policy_installed_xpi_sha256": primary_xpi_sha, "selected_version": primary_version,
+            "signed_recovery": recovery_receipt}
 
 
 def compose_review(work, upgrade=False, managed_upgrade=False):
@@ -816,6 +909,7 @@ if __name__ == "__main__":
     options.add_argument("--managed-upgrade", action="store_true")
     options.add_argument("--managed-selector-python", type=Path)
     options.add_argument("--managed-core-revision")
+    options.add_argument("--managed-recovery", action="store_true")
     args = options.parse_args()
     if args.upgrade and not args.compose_review:
         options.error("--upgrade requires --compose-review")
@@ -824,11 +918,14 @@ if __name__ == "__main__":
     if args.managed_selector_python or args.managed_core_revision:
         if not (args.managed_selector_python and args.managed_core_revision and args.upgrade) or args.managed_upgrade:
             options.error("managed selection requires the isolated updater, Core revision and original package")
+    if args.managed_recovery and not args.managed_selector_python:
+        options.error("--managed-recovery requires managed selection")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         work = Path(tmp)
         if args.managed_selector_python:
-            receipt = managed_selection(work, args.managed_selector_python, args.managed_core_revision)
+            receipt = managed_selection(work, args.managed_selector_python, args.managed_core_revision,
+                                        signed_recovery=args.managed_recovery)
         elif args.compose_review:
             receipt = compose_review(work, args.upgrade, args.managed_upgrade)
         else:

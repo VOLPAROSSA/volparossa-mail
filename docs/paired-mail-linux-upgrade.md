@@ -186,9 +186,14 @@ loaded add-on version matches the selected package before handling a draft.
 
 An owner can pause managed selection by placing a file named `paused` in
 the managed installation directory. The old package is retained in
-`previous-for-<sha256>`. If recovery is needed, use a separately authorized,
-compatible release with a higher release sequence and add-on version.
-The retained slot by itself confers no release authority.
+`previous-for-<sha256>`. Once the selected add-on supports startup checks
+(0.1.7 and later), it must pass its check before an ordinary update can be
+selected. A compatible recovery offer must carry `recovery_for` in the signed
+target metadata with the exact selected archive's SHA-256. The updater
+requires a failed check for that archive, a higher release sequence and a
+higher add-on version. The recovery uses the same profile and retains the
+failed package with its check result. The shared Signal runtime must be in
+place before selection. The pause marker also stops recovery.
 
 Use this command to read the current selection and the last local startup check.
 
@@ -203,5 +208,5 @@ record and runs an in-memory Signal check using the enrolled runtime. The
 status shows `selected` until that release has a check result, then reports
 `health_check_passed` or `health_check_failed` with its check time. `paused`
 reports the owner's independent pause control. The check uses synthetic
-keys in memory. Scheduled deployment and compatible recovery still require
-implementation.
+keys in memory. The owner invokes selection explicitly, including compatible
+recovery. Scheduled deployment remains to be implemented.

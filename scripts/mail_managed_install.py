@@ -33,6 +33,7 @@ SIGNAL_MODULE = Path("node_modules/@signalapp/libsignal-client/prebuilds/linux-x
 SIGNAL_MODULE_SHA256 = "e24a9e4c701686327d602944de2fc383bccf1b93c371661dd5998f97d8aed7d4"
 MAX_SIGNAL_MODULE_BYTES = 128 * 1024 * 1024
 MAX_RECORD_BYTES = 4096
+HEALTH_CAPABLE_VERSION = "0.1.7"
 
 
 def refuse_symlink_only_profile_lock(link: Path) -> None:
@@ -171,6 +172,21 @@ def assert_shared_signal_runtime(root: Path, current: Path, candidate: Path) -> 
         raise ValueError("the enrolled shared Signal native module does not match the pinned build")
 
 
+def read_health(active: Path, release: dict) -> dict | None:
+    if not os.path.lexists(active / HEALTH):
+        return None
+    receipt = parse_record(read_owner_file(active / HEALTH, MAX_RECORD_BYTES, private=True))
+    expected = {"release_sha256": release["sha256"], "addon_version": release["addon_version"],
+                "xpi_sha256": release["xpi_sha256"]}
+    checked = receipt.get("checked_at_unix")
+    if (set(receipt) != {*expected, "result", "checked_at_unix"}
+            or any(receipt[key] != value for key, value in expected.items())
+            or not re.fullmatch(r"[a-f0-9]{64}", expected["xpi_sha256"])
+            or type(checked) is not int or checked <= 0 or receipt.get("result") not in ("passed", "failed")):
+        raise ValueError("invalid health receipt for the selected Mail release")
+    return receipt
+
+
 def observed_status(root: Path) -> dict:
     owner_directory(root, private=True)
     with registration_lock(shared=True):
@@ -189,23 +205,30 @@ def observed_status(root: Path) -> dict:
                 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version)):
             raise ValueError("invalid managed Mail release record")
         status.update(state="selected", release_sha256=release_hash, addon_version=version)
-        if not os.path.lexists(active / HEALTH):
-            return status
-        receipt = parse_record(read_owner_file(active / HEALTH, MAX_RECORD_BYTES, private=True))
-        expected = {"release_sha256": release_hash, "addon_version": version, "xpi_sha256": release["xpi_sha256"]}
-        checked = receipt.get("checked_at_unix")
-        outcome = receipt.get("result")
-        if (set(receipt) != {*expected, "result", "checked_at_unix"}
-                or any(receipt[key] != value for key, value in expected.items())
-                or not re.fullmatch(r"[a-f0-9]{64}", expected["xpi_sha256"])
-                or type(checked) is not int or checked <= 0 or outcome not in ("passed", "failed")):
-            raise ValueError("invalid health receipt for the selected Mail release")
-        status.update(state=f"health_check_{outcome}", checked_at_unix=checked, xpi_sha256=expected["xpi_sha256"])
+        if "recovery_for" in release:
+            status["recovery_for"] = release["recovery_for"]
+        if receipt := read_health(active, release):
+            status.update(state=f"health_check_{receipt['result']}", checked_at_unix=receipt["checked_at_unix"],
+                          xpi_sha256=receipt["xpi_sha256"])
         return status
 
 
 def matches_release(stored: dict | None, expected: dict) -> bool:
     return stored == expected or stored == {key: value for key, value in expected.items() if key != "xpi_sha256"}
+
+
+def require_eligible_transition(active: Path, before: dict | None, release: dict, prior_version: str) -> None:
+    if "recovery_for" in release:
+        failed = release["recovery_for"]
+        if before is None or failed != before["sha256"]:
+            raise ValueError("the signed recovery does not match the selected Mail release")
+        health = read_health(active, before)
+        if health is None or health["result"] != "failed":
+            raise ValueError("the selected Mail release has no failed health check for recovery")
+    elif addon_order(prior_version) >= addon_order(HEALTH_CAPABLE_VERSION):
+        health = read_health(active, before) if before is not None else None
+        if health is None or health["result"] != "passed":
+            raise ValueError("the selected Mail release has not passed its health check")
 
 
 def activate_verified_bundle(
@@ -252,11 +275,20 @@ def activate_verified_bundle(
                 write_record(marker, json.dumps(updated_record, sort_keys=True).encode(), replace=True)
             sync_directory(root)
             return
-        prior_version = check_update_xpi(read_owner_file(current / XPI_NAME, 2 * 1024 * 1024))
-        if before is None and prior_version == version:
+        recovering = "recovery_for" in release
+        if recovering and before is not None:
+            prior_version = before["addon_version"]
+        else:
+            prior_xpi = read_owner_file(current / XPI_NAME, 2 * 1024 * 1024)
+            prior_version = check_update_xpi(prior_xpi)
+            if before is not None and (before["addon_version"] != prior_version or (
+                    "xpi_sha256" in before and before["xpi_sha256"] != hashlib.sha256(prior_xpi).hexdigest())):
+                raise ValueError("the selected Mail add-on differs from its release record")
+        if before is None and prior_version == version and not recovering:
             prepare_verified_bundle(archive, current, release["sha256"], release["length"])
             write_record(marker, json.dumps(baseline, sort_keys=True).encode(), replace=False)
             return
+        require_eligible_transition(active, before, release, prior_version)
         if addon_order(prior_version) >= addon_order(version) or (
                 before is not None and before["sequence"] >= release["sequence"]):
             raise ValueError("managed Mail requires a higher release sequence and add-on version")

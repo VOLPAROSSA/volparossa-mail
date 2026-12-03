@@ -192,7 +192,8 @@ def signed_release(target: TargetFile, core_revision: str) -> dict:
         raise ReleaseError("paired Mail update unavailable")
     release = target.custom
     required = {"sequence", "source_revision", "core_revision"}
-    if not isinstance(release, dict) or set(release) not in (required, required | {"managed_protocol"}):
+    optional = {"managed_protocol", "recovery_for"}
+    if not isinstance(release, dict) or not required <= release.keys() <= required | optional:
         raise ReleaseError("invalid paired Mail release metadata")
     if (type(release["sequence"]) is not int or release["sequence"] < 1
             or not isinstance(release["source_revision"], str)
@@ -206,6 +207,11 @@ def signed_release(target: TargetFile, core_revision: str) -> dict:
     sha256 = target.hashes.get("sha256", "")
     if not SHA256.fullmatch(sha256) or not 0 < target.length <= MAX_PACKAGE_BYTES:
         raise ReleaseError("invalid paired Mail package size or digest")
+    if "recovery_for" in release:
+        failed = release["recovery_for"]
+        if (release.get("managed_protocol") != 1 or not isinstance(failed, str)
+                or not SHA256.fullmatch(failed) or failed == sha256):
+            raise ReleaseError("invalid managed Mail recovery authority")
     return {**release, "sha256": sha256, "length": target.length}
 
 
