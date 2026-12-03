@@ -270,14 +270,16 @@ def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
     if open_with_pointer:
         screen.click(*driver.chrome(CENTER, toolbar))
     else:
-        driver.chrome("""
+        tab, message, target = driver.chrome(PANE + """
             const {ExtensionParent} = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
             const extension = ExtensionParent.GlobalManager.getExtension(arguments[0]);
             const tabmail = document.getElementById("tabmail");
             const tab = extension.tabManager.getWrapper(tabmail.currentTabInfo).id;
+            const message = extension.messageManager.convert(pane.gDBView.hdrForFirstSelectedMessage).id;
             const url = new URL(extension.getURL("draft.html"));
             url.searchParams.set("tab", tab);
             tabmail.openTab("contentTab", {url: url.href});
+            return [tab, message, extension.tabManager.getWrapper(tabmail.currentTabInfo).id];
         """, ADDON)
     wait_for(
         lambda: driver.chrome(
@@ -286,8 +288,26 @@ def review(driver, screen, uri, subject, message_id, *, after=PAIRED_REVIEW,
         )
     )
     assert driver.page("return document.title") == "Send to a paired contact"
+    if not open_with_pointer:
+        selected = driver.page("""
+            const [tab, message] = arguments;
+            const api = window.wrappedJSObject?.browser || globalThis.browser;
+            return api.mailTabs.setSelectedMessages(tab, [message]).then(async () => {
+                const list = await api.mailTabs.getSelectedMessages(tab);
+                return list.messages.map(item => item.id);
+            });
+        """, tab, message)
+        assert selected == [message], selected
+        driver.chrome("""
+            const {ExtensionParent} = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+            const extension = ExtensionParent.GlobalManager.getExtension(arguments[0]);
+            const native = extension.tabManager.get(arguments[1]).nativeTab;
+            document.getElementById("tabmail").switchToTab(native);
+            native.browser.reload();
+        """, ADDON, target)
+
     def status():
-        return driver.page('return document.getElementById("status").textContent')
+        return driver.page('return document.getElementById("status")?.textContent || ""')
 
     try:
         wait_for(lambda: status() == after)
