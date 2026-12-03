@@ -141,6 +141,55 @@ Core must support the named download options `--expected-content-type` and
 root independently of the Core feed. Use the manual upgrade above for the
 published Linux alpha.
 
+## Prepare a signed rollout for Core
+
+Start with the separately authorized TUF repository and public trust root.
+Use the approved package checksum, Mail and Core source revisions, release
+sequence and rollout percentage from the release decision. The owner of
+the release signs that policy in TUF. Keep the TUF signing keys outside
+the feed and the Core publisher's transport credentials separate.
+
+```sh
+receipt=$(python -I -B scripts/mail_update_feed.py \
+  --trusted-root "$TRUSTED_ROOT" --feed "$SIGNED_TUF_REPOSITORY" \
+  --output "$PEER_FEED_ZIP" --archive-sha256 "$APPROVED_ARCHIVE_SHA256" \
+  --mail-revision "$MAIL_REVISION" --core-revision "$CORE_REVISION" \
+  --sequence "$RELEASE_SEQUENCE" --rollout-percent "$ROLLOUT_PERCENT")
+```
+
+For signed recovery, include `--recovery-for "$FAILED_ARCHIVE_SHA256"`.
+The exporter packs the metadata and target read by the TUF client, verifies
+the resulting ZIP and checks that the signed archive can be prepared
+for Thunderbird. It creates a new file under the release operator's
+directory and reports the ZIP's `feed_sha256`. Keep that digest alongside
+the approved application archive's separate `archive_sha256`.
+
+After authorization to distribute the offer, use its exact ZIP digest
+when creating the named Core publication. Increase the Core feed revision
+for each new signed feed, including a rollout percentage change for the same
+Mail release sequence.
+
+```sh
+feed_sha256=$(printf '%s\n' "$receipt" | jq -er '.feed_sha256')
+volparossa --control-socket "$CORE_CONTROL_SOCKET" content publish \
+  --name volparossa-mail-linux-x86_64-alpha-update \
+  --content-type application/vnd.volparossa.mail-tuf+zip \
+  --input "$PEER_FEED_ZIP" --expected-input-sha256 "$feed_sha256" \
+  --revision "$FEED_REVISION" --lifetime-seconds "$PUBLICATION_LIFETIME" \
+  --expected-publisher-key "$FEED_PUBLISHER_KEY" \
+  --identity "$PUBLISHER_IDENTITY" --passphrase-file "$PUBLISHER_PASSPHRASE_FILE" \
+  --manifest "$PUBLICATION_MANIFEST" --cache "$PUBLISHER_CACHE"
+volparossa --control-socket "$CORE_CONTROL_SOCKET" content custody deposit \
+  --manifest "$PUBLICATION_MANIFEST" --cache "$PUBLISHER_CACHE" \
+  --identity "$PUBLISHER_IDENTITY" --passphrase-file "$PUBLISHER_PASSPHRASE_FILE" \
+  --provider-key "$ENROLLED_CUSTODY_PROVIDER"
+```
+
+Verify the custody receipt and retrieve the publication through an
+independent Core client before opening the rollout. Enrolled Mail clients
+use the Core publisher key for transport and their existing TUF root for
+release verification.
+
 ## Select an update for an enrolled Thunderbird installation
 
 The managed selection command is available from the source updater on Linux.

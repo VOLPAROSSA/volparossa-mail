@@ -7,6 +7,7 @@ on:
       - '.github/actions/mail-update-runtime/action.yml'
       - '.github/workflows/mail-update.yml'
       - 'scripts/mail_update.py'
+      - 'scripts/mail_update_feed.py'
       - 'scripts/mail_managed_install.py'
       - 'scripts/mail_update_tick.py'
       - 'scripts/peer_draft_install.py'
@@ -18,6 +19,7 @@ on:
       - '.github/actions/mail-update-runtime/action.yml'
       - '.github/workflows/mail-update.yml'
       - 'scripts/mail_update.py'
+      - 'scripts/mail_update_feed.py'
       - 'scripts/mail_managed_install.py'
       - 'scripts/mail_update_tick.py'
       - 'scripts/peer_draft_install.py'
@@ -65,7 +67,7 @@ jobs:
           bash tests/update/mail_timer_actions.sh "$UPDATE_PYTHON" \
             "$PWD/integration/signal-mail/node_modules" "$(command -v node)" "$PWD/build/mail-timer"
           jq -e '.actual_user_timer and .timer_rollout_deferred and .timer_selected_exact_package
-            and .saved_draft_and_registration_preserved and .feed_requests == 2
+            and .operator_feed_export and .saved_draft_and_registration_preserved and .feed_requests == 2
             and .feed_revisions == [4,5]
             and .synthetic_core_unix_transport and .unix_only_service
             and .private_runtime_retired and .disposable_owner_removed' build/mail-timer/mail-timer.json

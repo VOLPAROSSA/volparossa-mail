@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests/update"))
 from mail_update import MAX_FEED_BYTES, PEER_FEED_NAME, PEER_FEED_TYPE
+from mail_update_feed import ExpectedRelease, prepare_feed
 from peer_draft_install import XPI_NAME, prepare_verified_bundle, update_members
 from mail_managed_install import enroll
 from mail_feed_fixture import MailFeedFixture
@@ -64,9 +65,8 @@ def prepare(work: Path, package: Path, modules: Path, node: Path) -> None:
     feed.bootstrap.chmod(0o600)
     for version, percentage in ((1, 0), (2, 100)):
         feed.publish(version, 1, raw, managed_protocol=1, rollout_percent=percentage)
-        with zipfile.ZipFile(work / f"feed-{percentage}.zip", "x", compression=zipfile.ZIP_STORED) as archive:
-            for entry in sorted(feed.feed.glob("*/*")):
-                archive.write(entry, entry.relative_to(feed.feed).as_posix())
+        expected = ExpectedRelease(CORE_REVISION, SOURCE_REVISION, 1, percentage, digest, None)
+        prepare_feed(feed.bootstrap, feed.feed, work / f"feed-{percentage}.zip", expected)
     core = work / "synthetic-core"
     core.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " -I -B " +
                     shlex.quote(str(Path(__file__).resolve())) + ' "$@"\n')
@@ -168,7 +168,7 @@ def verify(work: Path, package: Path, phase: str) -> None:
             assert hashlib.sha256((previous / XPI_NAME).read_bytes()).hexdigest() == before["prior_xpi_sha256"]
             print(json.dumps({"synthetic_core_unix_transport": True, "timer_rollout_deferred": True,
                 "timer_selected_exact_package": True, "saved_draft_and_registration_preserved": True,
-                "archive_sha256": before["archive_sha256"], "feed_requests": len(requests),
+                "operator_feed_export": True, "archive_sha256": before["archive_sha256"], "feed_requests": len(requests),
                 "feed_revisions": [request["revision"] for request in requests]}))
 
 
