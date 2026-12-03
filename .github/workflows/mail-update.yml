@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/mail-update.yml'
       - 'scripts/mail_update.py'
+      - 'scripts/mail_managed_install.py'
       - 'scripts/peer_draft_install.py'
       - 'tests/update/**'
   push:
@@ -13,6 +14,7 @@ on:
     paths:
       - '.github/workflows/mail-update.yml'
       - 'scripts/mail_update.py'
+      - 'scripts/mail_managed_install.py'
       - 'scripts/peer_draft_install.py'
       - 'tests/update/**'
 

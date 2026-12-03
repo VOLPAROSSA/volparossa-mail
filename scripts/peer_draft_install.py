@@ -171,7 +171,7 @@ def sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-def check_update_xpi(data: bytes) -> None:
+def check_update_xpi(data: bytes) -> str:
     if len(data) > MAX_XPI_BYTES:
         raise ValueError("paired Mail update XPI exceeds its byte limit")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -200,6 +200,7 @@ def check_update_xpi(data: bytes) -> None:
             or sorted(permissions) != ["accountsRead", "messagesRead", "nativeMessaging"]
             or addon.get("optional_permissions", []) not in ([], ["compose"])):
         raise ValueError("paired Mail update XPI changes its identity or permission contract")
+    return addon["version"]
 
 
 def update_members(raw: bytes) -> dict[str, bytes]:

@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: GPL-3.0-only
+
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import mail_managed_install as managed
+import peer_draft_install as installer
+
+
+class ManagedMail(unittest.TestCase):
+    def setUp(self):
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root, self.profile, self.home = (work / name for name in ("managed", "profile", "home"))
+        for directory in (self.root, self.profile, self.home):
+            directory.mkdir(mode=0o700)
+        self.enterContext(patch.dict("os.environ", {"HOME": str(self.home)}))
+        self.policy = work / "policies.json"
+        self.current = self.root / "current/package"
+        self.archive = work / "state/bundle.tar.gz"
+        self.archive.parent.mkdir(mode=0o700)
+        installer.bundle(self.archive)
+        contents = self.archive.read_bytes()
+        self.release = {"sequence": 2, "source_revision": "a" * 40, "core_revision": "b" * 40, "managed_protocol": 1,
+                        "length": len(contents), "sha256": hashlib.sha256(contents).hexdigest()}
+        self.prepared = work / "state/packages" / self.release["sha256"]
+        installer.prepare_verified_bundle(self.archive, self.prepared, self.release["sha256"], self.release["length"])
+        self.current.parent.mkdir(mode=0o700)
+        shutil.copytree(self.prepared, self.current)
+        (self.current / installer.XPI_NAME).unlink()
+        with zipfile.ZipFile(self.prepared / installer.XPI_NAME) as new, \
+                zipfile.ZipFile(self.current / installer.XPI_NAME, "x") as old:
+            for name in new.namelist():
+                data = new.read(name)
+                if name == "manifest.json":
+                    info = json.loads(data)
+                    info["version"] = "0.1.5"
+                    data = json.dumps(info).encode()
+                old.writestr(name, data)
+        self.before = (self.current / installer.XPI_NAME).read_bytes()
+        self.after = (self.prepared / installer.XPI_NAME).read_bytes()
+        self.policy.write_text(json.dumps({"policies": {"ExtensionSettings": {installer.ADDON_ID: {
+            "installation_mode": "normal_installed",
+            "install_url": (self.current / installer.XPI_NAME).as_uri(),
+            "updates_disabled": True,
+        }}}}))
+        self.policy.chmod(0o600)
+        module = self.root / managed.SIGNAL_MODULE
+        module.parent.mkdir(parents=True)
+        module.write_bytes(b"synthetic Signal runtime identity")
+        module.chmod(0o600)
+        self.enterContext(patch.object(managed, "SIGNAL_MODULE_SHA256", hashlib.sha256(module.read_bytes()).hexdigest()))
+        with patch.object(installer, "HOST", self.current / installer.HOST_MEMBER):
+            self.registration = installer.register(Path(sys.executable))
+        self.original_registration = self.registration.read_bytes()
+        managed.enroll(self.root, self.profile, self.policy)
+
+    def activate(self):
+        managed.activate_verified_bundle(
+            self.root, self.archive, self.prepared, self.release,
+        )
+
+    def test_selects_both_files_and_retains_previous_package_on_retry(self):
+        exchange = managed.exchange
+
+        def finish_then_interrupt(first, second):
+            exchange(first, second)
+            raise OSError("interrupted after exchange")
+
+        with patch.object(managed, "exchange", side_effect=finish_then_interrupt):
+            with self.assertRaisesRegex(OSError, "interrupted after exchange"):
+                self.activate()
+        self.activate()
+        self.assertEqual((self.current / installer.XPI_NAME).read_bytes(), self.after)
+        retained = self.root / ("previous-for-" + self.release["sha256"]) / "package"
+        self.assertEqual((retained / installer.XPI_NAME).read_bytes(), self.before)
+        self.assertEqual(self.registration.read_bytes(), self.original_registration)
+        active = json.loads((self.current.parent / managed.RECORD).read_bytes())
+        self.assertEqual(active, {**self.release, "addon_version": "0.1.6"})
+
+    def test_interrupted_exchange_can_be_retried_without_replacing_the_old_package_early(self):
+        with patch.object(managed, "exchange", side_effect=OSError("interrupted switch")):
+            with self.assertRaisesRegex(OSError, "interrupted switch"):
+                self.activate()
+        self.assertEqual((self.current / installer.XPI_NAME).read_bytes(), self.before)
+        self.assertFalse((self.current.parent / managed.RECORD).exists())
+        self.activate()
+        self.assertEqual((self.current / installer.XPI_NAME).read_bytes(), self.after)
+
+    def test_pause_and_live_profile_lock_refuse_selection(self):
+        pause = self.root / "paused"
+        pause.touch()
+        with self.assertRaisesRegex(ValueError, "paused"):
+            self.activate()
+        pause.unlink()
+        hold = """
+import fcntl, sys
+with open(sys.argv[1], "w") as lock:
+    fcntl.lockf(lock, fcntl.LOCK_EX)
+    print("ready", flush=True)
+    sys.stdin.buffer.read(1)
+"""
+        with subprocess.Popen([sys.executable, "-B", "-c", hold, str(self.profile / ".parentlock")],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+            try:
+                self.assertEqual(process.stdout.readline().strip(), b"ready")
+                other = self.profile.parent / "other-profile"
+                other.mkdir(mode=0o700)
+                with self.assertRaisesRegex(ValueError, "another profile or policy"):
+                    managed.enroll(self.root, other, self.policy)
+                self.assertFalse((other / ".parentlock").exists())
+                with self.assertRaisesRegex(ValueError, "profile is still open"):
+                    self.activate()
+            finally:
+                process.communicate(input=b"x", timeout=5)
+        self.assertEqual((self.current / installer.XPI_NAME).read_bytes(), self.before)
+        self.assertFalse((self.current.parent / managed.RECORD).exists())
+
+    def test_select_requires_the_explicit_signed_protocol(self):
+        del self.release["managed_protocol"]
+        with self.assertRaisesRegex(ValueError, "does not authorize managed selection"):
+            self.activate()
+        self.assertEqual((self.current / installer.XPI_NAME).read_bytes(), self.before)
+
+    def test_same_version_enrollment_requires_the_exact_installed_package(self):
+        xpi = self.current / installer.XPI_NAME
+        xpi.unlink()
+        shutil.copyfile(self.prepared / installer.XPI_NAME, xpi)
+        xpi.chmod(0o400)
+        self.activate()
+        self.activate()
+        active = json.loads((self.current.parent / managed.RECORD).read_bytes())
+        self.assertEqual(active, {**self.release, "addon_version": "0.1.6", "baseline": True})
+        self.assertFalse((self.root / ("previous-for-" + self.release["sha256"])).exists())

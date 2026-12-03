@@ -138,5 +138,52 @@ python -I -B scripts/mail_update.py \
 Core must support the named download options `--expected-content-type` and
 `--max-object-bytes`. Supply a new agent cache path or pass
 `--reuse-peer-cache` to reopen the same cache. Production root enrollment,
-authorized publication and automatic activation are separate implementation
+authorized publication and unattended scheduling are separate implementation
 steps. Use the manual upgrade above for released archives.
+
+## Select an update for an enrolled Thunderbird installation
+
+The managed selection command is available from the source updater on Linux.
+Use a private installation directory dedicated to the managed Thunderbird
+profile. Put the verified initial paired Mail package under
+`current/package/`. Register its native host from that path and provision
+the locked Signal dependencies in the installation directory's shared
+`node_modules/`. To provision them, copy the package's Signal
+`package.json` and `package-lock.json` into that directory and run the
+locked npm installation there under `umask 077`. Check the native module
+digest as in the paired Mail installation guide, using the shared path.
+
+In the enrolled Thunderbird installation's `distribution/policies.json`,
+configure `ExtensionSettings` for `volparossa-peer-draft@volparossa.local`
+with `installation_mode` set to `normal_installed`, `updates_disabled`
+set to `true`, and `install_url` set to the absolute `file:` URL for
+`current/package/volparossa-peer-draft.xpi`. Use a single managed profile
+with this native host registration. Close Thunderbird and stop any other
+paired send or pickup using the managed package before selecting an update.
+[Thunderbird policy reference](https://thunderbird.github.io/policy-templates/policies/release/#extensionsettings-extension-management)
+
+Enroll that profile and policy once from the source updater.
+
+```sh
+python -I -B scripts/mail_managed_install.py --root "$MANAGED_MAIL" \
+  --profile "$THUNDERBIRD_PROFILE" --policy "$THUNDERBIRD_POLICY"
+```
+
+Use the staging command above with `--managed-root "$MANAGED_MAIL"`.
+The command uses the recorded profile and policy. To enroll an already managed-capable
+initial package, use the same signed release to record its verified
+bytes before opening Thunderbird. The updater locks the profile, verifies
+the release and shared runtime, and requires the signed target to enroll
+`managed_protocol` version `1`. It atomically exchanges the package
+directory. It returns a `selected` result. Thunderbird installs the add-on
+through its policy when the profile next starts. The host checks that the
+loaded add-on version matches the selected package before handling a draft.
+[Mozilla profile locking](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/toolkit/profile/nsProfileLock.cpp)
+· [Linux atomic directory exchange](https://dyn.manpages.debian.org/trixie/manpages-dev/renameat.2.en.html)
+
+An owner can pause managed selection by placing a file named `paused` in
+the managed installation directory. The old package is retained in
+`previous-for-<sha256>`. If recovery is needed, use a separately authorized,
+compatible release with a higher release sequence and add-on version.
+The retained slot by itself confers no release authority. Scheduling and
+health confirmation are separate from this selection command.
