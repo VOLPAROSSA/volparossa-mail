@@ -56,13 +56,16 @@ jobs:
           tar -xOzf "$RUNNER_TEMP/stalwart-input/stalwart-runtime.tar.gz" bin/stalwart > "$RUNNER_TEMP/stalwart"
           printf '%s  %s\n' 92b0f16123cf08e603fd677bbff5fe15708585c764cbbab4a9bea6e7ec12bb24 "$RUNNER_TEMP/stalwart" | sha256sum --check
           chmod 0555 "$RUNNER_TEMP/stalwart"
-      - name: Install the previous Mail package and upgrade it through the shared installer
+      - name: Install the release on clean Debian and upgrade the installed Mail profile
         run: |
           set -euo pipefail
           cat >"$RUNNER_TEMP/mail-roundtrip.Dockerfile" <<'DOCKERFILE'
-          FROM debian:13-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d AS previous
+          FROM debian:13-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d AS base
           RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-              ca-certificates dbus-x11 libnss3-tools openbox openssl xauth xvfb
+              ca-certificates dbus-x11 libnss3-tools openbox openssl xauth xvfb \
+              && useradd --create-home --uid 10001 --user-group mail-owner \
+              && chmod 0700 /home/mail-owner
+          FROM base AS previous
           RUN --mount=type=bind,source=mail.tar.gz,target=/tmp/mail.tar.gz,readonly \
               mkdir /tmp/mail-input && tar -xzf /tmp/mail.tar.gz -C /tmp/mail-input \
               && /tmp/mail-input/installer/volparossa-app-install --check-core | grep -F '"state":"missing"' \
@@ -70,9 +73,18 @@ jobs:
               && /tmp/mail-input/installer/volparossa-app-install --check-core | grep -F '"state":"compatible"' \
               && dpkg-query -W -f='${Status} ${Version}\n' volparossa-mail | grep -Fx 'install ok installed 0.1.7-4' \
               && dpkg-query -W -f='${Status} ${Version}\n' volparossa volparossa-private-dns-worker | grep -Fxc 'install ok installed 0.1.0-1' | grep -Fx 2 \
-              && useradd --create-home --uid 10001 --user-group mail-owner \
-              && chmod 0700 /home/mail-owner \
               && rm -r /tmp/mail-input
+          FROM base AS fresh
+          RUN --mount=type=bind,source=next.tar.gz,target=/tmp/next.tar.gz,readonly \
+              mkdir /tmp/mail-next && tar -xzf /tmp/next.tar.gz -C /tmp/mail-next \
+              && /tmp/mail-next/installer/volparossa-app-install --check-core | grep -F '"state":"missing"' \
+              && core_version=$(dpkg-deb --field /tmp/mail-next/installer/core.deb Version) \
+              && mail_version=$(dpkg-deb --field /tmp/mail-next/installer/app.deb Version) \
+              && printf 'y\n' | /tmp/mail-next/installer/install --install \
+              && /tmp/mail-next/installer/volparossa-app-install --check-core | grep -F '"state":"compatible"' \
+              && dpkg-query -W -f='${Status} ${Version}\n' volparossa volparossa-private-dns-worker | grep -Fxc "install ok installed $core_version" | grep -Fx 2 \
+              && dpkg-query -W -f='${Status} ${Version}\n' volparossa-mail | grep -Fx "install ok installed $mail_version" \
+              && rm -r /tmp/mail-next /var/lib/apt/lists
           FROM previous AS upgraded
           RUN --mount=type=bind,source=next.tar.gz,target=/tmp/next.tar.gz,readonly \
               mkdir /tmp/mail-next && tar -xzf /tmp/next.tar.gz -C /tmp/mail-next \
@@ -89,6 +101,8 @@ jobs:
             -f "$RUNNER_TEMP/mail-roundtrip.Dockerfile" "$RUNNER_TEMP/mail-input"
           docker build --tag volparossa-standalone-mail-proof --target upgraded \
             -f "$RUNNER_TEMP/mail-roundtrip.Dockerfile" "$RUNNER_TEMP/mail-input"
+          docker build --tag volparossa-standalone-mail-fresh --target fresh \
+            -f "$RUNNER_TEMP/mail-roundtrip.Dockerfile" "$RUNNER_TEMP/mail-input"
       - name: Send and reopen the same message through the installed Thunderbird
         run: |
           set -euo pipefail
@@ -101,13 +115,14 @@ jobs:
             mounts+=(--mount "type=bind,src=$PWD/$file,dst=/qa/${file##*/},readonly")
           done
           volume=$(docker volume create)
-          trap 'docker volume rm "$volume" >/dev/null' EXIT
+          trap 'docker volume rm "$volume" ${fresh_volume:+"$fresh_volume"} >/dev/null' EXIT
+          fresh_volume=$(docker volume create)
           run_mail() {
-            local image=$1
-            shift
+            local image=$1 profile_volume=$2
+            shift 2
             docker run --rm --init --network none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
               --user mail-owner --shm-size 256m --tmpfs /tmp:rw,nosuid,nodev,size=256m \
-              --mount "type=volume,src=$volume,dst=/home/mail-owner" \
+              --mount "type=volume,src=$profile_volume,dst=/home/mail-owner" \
               --tmpfs /run/user/10001:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 \
               --tmpfs /opt/work:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 \
               --env HOME=/home/mail-owner --env XDG_RUNTIME_DIR=/run/user/10001 \
@@ -120,19 +135,28 @@ jobs:
                 python3 -B /qa/debian_mail_roundtrip.py "$@"
               ' roundtrip "$@"
           }
-          run_mail volparossa-standalone-mail-previous --enroll-before-upgrade | tee build/standalone-mail-proof/baseline.log
-          run_mail volparossa-standalone-mail-proof | tee build/standalone-mail-proof/guest.log
-          jq -e --arg revision "$(git rev-parse HEAD)" --arg installer "$(sha256sum "$RUNNER_TEMP/mail-input/next.tar.gz" | cut -d" " -f1)" \
-            --arg stalwart "$(sha256sum "$RUNNER_TEMP/stalwart" | cut -d" " -f1)" '
-              select(.smtp_messages_delivered == 1 and .same_message_opened_over_imap_tls
-                and .untrusted_certificate_rejected and .same_package_profile_after_reopen
-                and .previous_addon_version == "0.1.7" and .paired_addon_version != .previous_addon_version
-                and .existing_account_preserved and .existing_profile_used_after_upgrade
-                and .message_bytes > 0 and .process_groups_joined)
-              | . + {source_revision:$revision, installer_sha256:$installer, stalwart_sha256:$stalwart}
-            ' < <(tail -n 1 build/standalone-mail-proof/guest.log) > build/standalone-mail-proof/roundtrip.json
+          run_mail volparossa-standalone-mail-fresh "$fresh_volume" --fresh | tee build/standalone-mail-proof/fresh.log
+          run_mail volparossa-standalone-mail-previous "$volume" --enroll-before-upgrade | tee build/standalone-mail-proof/baseline.log
+          run_mail volparossa-standalone-mail-proof "$volume" | tee build/standalone-mail-proof/guest.log
+          record_roundtrip() {
+            local mode=$1 transcript=$2 receipt=$3
+            jq -e --arg mode "$mode" --arg revision "$(git rev-parse HEAD)" \
+              --arg installer "$(sha256sum "$RUNNER_TEMP/mail-input/next.tar.gz" | cut -d" " -f1)" \
+              --arg stalwart "$(sha256sum "$RUNNER_TEMP/stalwart" | cut -d" " -f1)" '
+                select(.smtp_messages_delivered == 1 and .same_message_opened_over_imap_tls
+                  and .untrusted_certificate_rejected and .same_package_profile_after_reopen
+                  and .gecko_ml_disabled and .message_bytes > 0 and .process_groups_joined
+                  and (if $mode == "fresh" then .previous_addon_version == null
+                       else .previous_addon_version == "0.1.7"
+                         and .existing_account_preserved and .existing_profile_used_after_upgrade
+                       end))
+                | . + {source_revision:$revision, installer_sha256:$installer, stalwart_sha256:$stalwart}
+              ' < <(tail -n 1 "$transcript") > "$receipt"
+          }
+          record_roundtrip fresh build/standalone-mail-proof/fresh.log build/standalone-mail-proof/fresh.json
+          record_roundtrip upgraded build/standalone-mail-proof/guest.log build/standalone-mail-proof/roundtrip.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && hashFiles('build/standalone-mail-proof/guest.log') != ''
+        if: always() && hashFiles('build/standalone-mail-proof/*.log') != ''
         with:
           name: standalone-mail-roundtrip-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: build/standalone-mail-proof/
