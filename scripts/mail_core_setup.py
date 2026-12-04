@@ -22,6 +22,7 @@ from mail_core_socket import uses_packaged_control_socket
 from peer_draft_install import owner_directory, read_owner_file, write_record
 
 CORE: Final = Path("/usr/bin/volparossa")
+DNS_WORKER: Final = Path("/usr/libexec/volparossa-dns-worker")
 SOCKET: Final = Path("/run/volparossa/control/agent.sock")
 QUERY: Final = Path("/usr/bin/dpkg-query")
 CONTRACT: Final = "volparossa-core-apps (= 1)"
@@ -69,14 +70,21 @@ def run_program(arguments: list[str]) -> subprocess.CompletedProcess[bytes]:
                           stderr=subprocess.PIPE, env=ENVIRONMENT, timeout=15, check=False)
 
 
-def package_version(package: Literal["volparossa", "volparossa-private-dns-worker"]) -> str:
+@dataclass(frozen=True, slots=True)
+class PackageMetadata:
+    version: str
+    provides: tuple[str, ...]
+
+
+def package_metadata(package: Literal["volparossa", "volparossa-private-dns-worker"]) -> PackageMetadata:
     result = run_program([str(QUERY), "--show",
                           "--showformat=${db:Status-Status}\t${db:Status-Eflag}\t"
                           "${Architecture}\t${Version}\t${Provides}\n", package])
     missing = f"dpkg-query: no packages found matching {package}\n".encode("ascii")
     if result.returncode == 1 and not result.stdout and result.stderr == missing:
         raise CoreSetupError(CoreState.MISSING, "core_package_missing")
-    if result.returncode or result.stderr or len(result.stdout) > 4096:
+    if (result.returncode or result.stderr or len(result.stdout) > 4096 or not result.stdout.isascii()
+            or result.stdout.count(b"\n") != 1 or not result.stdout.endswith(b"\n")):
         raise CoreSetupError(CoreState.INCOMPATIBLE, "invalid_package_metadata")
     fields = result.stdout.decode("ascii").rstrip("\n").split("\t")
     if len(fields) == 5 and fields[:2] == ["config-files", "ok"]:
@@ -84,31 +92,45 @@ def package_version(package: Literal["volparossa", "volparossa-private-dns-worke
     if (len(fields) != 5 or fields[:2] != ["installed", "ok"] or fields[2] != "amd64"
             or re.fullmatch(r"[0-9][0-9A-Za-z.+:~_-]{0,127}", fields[3]) is None):
         raise CoreSetupError(CoreState.INCOMPATIBLE, "core_package_incomplete")
-    if package == "volparossa" and CONTRACT not in {entry.strip() for entry in fields[4].split(",")}:
+    provides = tuple(entry.strip() for entry in fields[4].split(",") if entry.strip())
+    if package == "volparossa" and CONTRACT not in provides:
         raise CoreSetupError(CoreState.INCOMPATIBLE, "core_contract_unsupported")
-    return fields[3]
+    return PackageMetadata(fields[3], provides)
+
+
+def require_core_executable(path: Path) -> None:
+    trusted_program(path)
+    owner = run_program([str(QUERY), "--search", str(path)])
+    if owner.returncode or owner.stderr or owner.stdout != f"volparossa: {path}\n".encode("ascii"):
+        raise CoreSetupError(CoreState.INCOMPATIBLE, "core_executable_unowned")
 
 
 def installed_core() -> str:
     release = platform.freedesktop_os_release()
     if release.get("ID") != "debian" or release.get("VERSION_ID") != "13" or platform.machine() != "x86_64":
         raise CoreSetupError(CoreState.INCOMPATIBLE, "platform_unsupported")
-    version = package_version("volparossa")
-    try:
-        companion = package_version("volparossa-private-dns-worker")
-    except CoreSetupError:
-        raise CoreSetupError(CoreState.INCOMPATIBLE, "core_companion_unavailable") from None
-    if companion != version:
-        raise CoreSetupError(CoreState.INCOMPATIBLE, "core_companion_version_differs")
-    trusted_program(CORE)
-    owner = run_program([str(QUERY), "--search", str(CORE)])
-    if owner.returncode or owner.stderr or owner.stdout != b"volparossa: /usr/bin/volparossa\n":
-        raise CoreSetupError(CoreState.INCOMPATIBLE, "core_executable_unowned")
+    core = package_metadata("volparossa")
+    dns = [entry for entry in core.provides if re.match(r"volparossa-core-dns(?![a-z0-9+.-])", entry)]
+    if dns:
+        if dns != ["volparossa-core-dns (= 1)"]:
+            raise CoreSetupError(CoreState.INCOMPATIBLE, "core_contract_unsupported")
+        try:
+            require_core_executable(DNS_WORKER)
+        except FileNotFoundError:
+            raise CoreSetupError(CoreState.INCOMPATIBLE, "core_companion_unavailable") from None
+    else:
+        try:
+            companion = package_metadata("volparossa-private-dns-worker")
+        except CoreSetupError:
+            raise CoreSetupError(CoreState.INCOMPATIBLE, "core_companion_unavailable") from None
+        if companion.version != core.version:
+            raise CoreSetupError(CoreState.INCOMPATIBLE, "core_companion_version_differs")
+    require_core_executable(CORE)
     for operation in ("send", "fetch", "verify-invitation", "verify-import-acks", "confirm-import"):
         supported = run_program([str(CORE), "content", "mailbox", operation, "--help"])
         if supported.returncode or not 0 < len(supported.stdout) <= 65536:
             raise CoreSetupError(CoreState.INCOMPATIBLE, "mailbox_commands_unsupported")
-    return version
+    return core.version
 
 
 def probe() -> CoreReport:

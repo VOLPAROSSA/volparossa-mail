@@ -12,11 +12,12 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
-from typing import Final, Iterator
+from typing import Final, Iterator, Never
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from mail_core_prepare import default_pairing_config, prepare_local_identity
 from mail_core_setup import private_parent
 from mail_managed_install import idle_profile
 from peer_draft_install import (
@@ -198,9 +199,10 @@ def enrollment_lock(selection: FirstLaunch) -> Iterator[None]:
         yield
 
 
-def prepare(selection: FirstLaunch) -> None:
+def prepare(selection: FirstLaunch, *, prepare_core: bool = False) -> None:
     private_parent(selection.profile)
-    private_parent(selection.runtime)
+    if not prepare_core:
+        private_parent(selection.runtime)
     check_update_xpi(package_file(selection.application / XPI_NAME, 2 * 1024**2))
     for path in (selection.node, selection.binary, selection.application / HOST_MEMBER):
         package_file(path, 256 * 1024**2, executable=True)
@@ -226,9 +228,11 @@ def prepare(selection: FirstLaunch) -> None:
             raise FirstLaunchError("native_registration_failed")
         verify_profile()
         write_record(record, enrollment_record(selection, "prepared"), replace=True)
+        if prepare_core:
+            prepare_local_identity(selection.state)
 
 
-def run_paired(selection: FirstLaunch, command: str, arguments: list[str]) -> None:
+def run_paired(selection: FirstLaunch, command: str, arguments: list[str]) -> Never:
     private_parent(selection.state)
     if not existing(selection.state / RECORD, enrollment_record(selection, "prepared")):
         raise FirstLaunchError("prepare_mail_profile_first")
@@ -245,6 +249,8 @@ def run_paired(selection: FirstLaunch, command: str, arguments: list[str]) -> No
         executable, flags = selection.node, ["--no-warnings"]
     else:
         executable, flags = Path(sys.executable), ["-I", "-B"]
+    if command == "contacts":
+        arguments = default_pairing_config(selection.state, arguments)
     os.execve(executable, [str(executable), *flags, str(script), *arguments], environment)
 
 
@@ -254,6 +260,8 @@ def main() -> int:
                         help="Use an explicit owner-private profile instead of the default profile")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare-only", action="store_true")
+    mode.add_argument("--prepare-install", action="store_true",
+                      help="Prepare the Mail profile and its local Core identity without opening a window")
     mode.add_argument("--paired", nargs=argparse.REMAINDER, metavar="COMMAND",
                       help="Run core, signal, contacts or receive in this prepared Mail profile")
     args = parser.parse_args()
@@ -268,16 +276,15 @@ def main() -> int:
         if args.paired is not None:
             command, *arguments = args.paired
             run_paired(selection, command, arguments)
-            return 0
-        prepare(selection)
+        prepare(selection, prepare_core=args.prepare_install)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, "Mail first launch refused: " + str(error) + "\n")
-    if args.prepare_only:
-        print(json.dumps({"state": "prepared", "native_first_launch_verified": False}, sort_keys=True))
+    if args.prepare_only or args.prepare_install:
+        detail = {"local_core_identity": True} if args.prepare_install else {"native_first_launch_verified": False}
+        print(json.dumps({"state": "prepared", **detail}, sort_keys=True))
         return 0
     os.execve(selection.binary, [str(selection.binary), "--no-remote", "--profile", str(selection.profile)],
               selection.environment())
-    return 0
 
 
 if __name__ == "__main__":

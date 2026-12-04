@@ -1,13 +1,14 @@
 # Install Mail with the shared Core on Debian 13
 
 The Debian 13 amd64 release runs on 64-bit Intel and AMD computers. It contains
-Mail, its private Thunderbird and Node runtimes, and the shared Core packages.
+Mail, its private Thunderbird and Node runtimes, and the shared Core package
+with its embedded DNS worker.
 Download the archive and checksum from the public GitHub release. Open a terminal
 in the download folder.
 
-[Mail download](https://github.com/VOLPAROSSA/volparossa-mail/releases/download/v0.1.8-5/volparossa-mail-debian13-amd64.tar.gz)
-· [SHA-256 checksum](https://github.com/VOLPAROSSA/volparossa-mail/releases/download/v0.1.8-5/volparossa-mail-debian13-amd64.tar.gz.sha256)
-· [Release notes](https://github.com/VOLPAROSSA/volparossa-mail/releases/tag/v0.1.8-5)
+[Mail download](https://github.com/VOLPAROSSA/volparossa-mail/releases/latest/download/volparossa-mail-debian13-amd64.tar.gz)
+· [SHA-256 checksum](https://github.com/VOLPAROSSA/volparossa-mail/releases/latest/download/volparossa-mail-debian13-amd64.tar.gz.sha256)
+· [Release notes](https://github.com/VOLPAROSSA/volparossa-mail/releases/latest)
 
 ```sh
 sha256sum --check --strict volparossa-mail-debian13-amd64.tar.gz.sha256
@@ -16,8 +17,10 @@ tar -xzf volparossa-mail-debian13-amd64.tar.gz
 ```
 
 To preview the transaction, run `./installer/install` without `--install`.
-Installation requests administrator authorization. It reuses a compatible Core, installs Core and its
-matching DNS worker when absent, and refuses an incompatible installation. APT
+Installation requests administrator authorization. It installs Core when absent,
+reuses a compatible Core and refuses an incompatible installation. The same
+installer invocation, started from your ordinary account, prepares your Mail
+profile and a local Core identity. APT
 uses the system's configured Debian sources for ordinary dependencies.
 Run `./installer/volparossa-app-install --check-core` for the compatibility
 report. If it reports `unmanaged_core_installation`, resolve the existing
@@ -45,8 +48,8 @@ Run the setup command from the account that runs Thunderbird.
 volparossa-mail --paired core status
 ```
 
-The command checks the installed Core and DNS worker packages, their matching
-Debian versions, the versioned application contract and the mailbox commands.
+The command checks the installed Core, its DNS worker, the versioned application
+contract and the mailbox commands.
 It then checks the packaged control socket and asks the running Core for its
 status. JSON reports `missing`, `incompatible`, `service_needed`,
 `access_needed`, `setup_needed` or `connected`. The separate
@@ -54,7 +57,8 @@ status. JSON reports `missing`, `incompatible`, `service_needed`,
 An `access_needed` result requires operator-group access in the current
 desktop session. A `service_needed` result requires Core service setup.
 
-To write the Core config consumed by contact pairing, choose an existing
+Contact pairing uses the local Core configuration prepared by the installer
+unless you supply an explicit `--core-config`. To use an existing identity, choose an existing
 owner-private directory and explicitly supply your existing encrypted identity
 and passphrase file. Both files and their containing directories must be
 private to the Thunderbird account.
@@ -70,7 +74,9 @@ Use the resulting `core.json` with the contact pairing command's
 `--core-config` option. An identical retry reuses that config. An existing
 different config requires choosing a new destination. Identity unlocking and
 recipient authorization are checked during the ordinary contact pairing flow.
-First-time Core initialization is an operator step.
+Core network participation requires a configured network and reachable peers.
+The installer prepares the local profile and keys. A working paired delivery
+still requires an authenticated recipient and the providers in their signed invitation.
 [Core installation and setup](https://github.com/VOLPAROSSA/volparossa/blob/main/packaging/README.md)
 
 After opening the desktop profile once, use the packaged commands for Signal

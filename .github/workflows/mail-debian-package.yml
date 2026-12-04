@@ -20,6 +20,7 @@ on:
       - 'packaging/README.md'
       - 'packaging/copyright'
       - 'scripts/peer_draft_install.py'
+      - 'scripts/mail_core_prepare.py'
       - 'scripts/mail_core_setup.py'
       - 'scripts/mail_core_socket.py'
       - 'scripts/mail_first_launch.py'

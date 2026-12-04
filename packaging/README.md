@@ -23,11 +23,12 @@ python3 -B packaging/mail_debian.py --build \
   --thunderbird-archive "$INPUT/thunderbird.tar.xz" \
   --node-archive "$INPUT/node.tar.xz" \
   --npm-archives "$INPUT/npm" \
-  --output "$OUTPUT/volparossa-mail_0.1.8-5_amd64.deb" \
+  --output "$OUTPUT/volparossa-mail_0.1.8-6_amd64.deb" \
   --source-date-epoch "$SOURCE_DATE_EPOCH"
 ```
 
-The source XPI determines the application version. Debian revision `5` updates Thunderbird and locks its Gecko inference engine
+The source XPI determines the application version. Debian revision `6` recognizes
+the DNS worker packaged inside Core. Revision `5` updated Thunderbird and locked its Gecko inference engine
 and experimental extension inference API off in the private runtime. The package
 ships the paired extension and its native host. The VOLPAROSSA public AI overlay,
 add-on, compute host and models are excluded. The established paired archive retains its
