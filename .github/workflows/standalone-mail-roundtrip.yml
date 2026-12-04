@@ -82,7 +82,11 @@ jobs:
               && mail_version=$(dpkg-deb --field /tmp/mail-next/installer/app.deb Version) \
               && printf 'y\n' | /tmp/mail-next/installer/install --install \
               && /tmp/mail-next/installer/volparossa-app-install --check-core | grep -F '"state":"compatible"' \
-              && dpkg-query -W -f='${Status} ${Version}\n' volparossa volparossa-private-dns-worker | grep -Fxc "install ok installed $core_version" | grep -Fx 2 \
+              && test ! -e /tmp/mail-next/installer/private-dns-worker.deb \
+              && dpkg-query -W -f='${Status} ${Version}\n' volparossa | grep -Fx "install ok installed $core_version" \
+              && test "$(dpkg-query -S /usr/libexec/volparossa-dns-worker)" = "volparossa: /usr/libexec/volparossa-dns-worker" \
+              && worker_state=$(dpkg-query -W -f='${db:Status-Status}' volparossa-private-dns-worker 2>/dev/null || true) \
+              && { test -z "$worker_state" || test "$worker_state" = not-installed; } \
               && dpkg-query -W -f='${Status} ${Version}\n' volparossa-mail | grep -Fx "install ok installed $mail_version" \
               && ! volparossa compute --help \
               && rm -r /tmp/mail-next /var/lib/apt/lists
@@ -92,7 +96,8 @@ jobs:
               && sha256sum /usr/bin/volparossa /usr/bin/volparossa-agent > /tmp/core.sha256 \
               && version=$(dpkg-deb --field /tmp/mail-next/installer/app.deb Version) \
               && dpkg --compare-versions "$version" gt 0.1.7-4 \
-              && rm /tmp/mail-next/installer/core.deb /tmp/mail-next/installer/private-dns-worker.deb \
+              && test ! -e /tmp/mail-next/installer/private-dns-worker.deb \
+              && rm /tmp/mail-next/installer/core.deb \
               && printf 'y\n' | /tmp/mail-next/installer/install --upgrade --install \
               && dpkg-query -W -f='${Status} ${Version}\n' volparossa-mail | grep -Fx "install ok installed $version" \
               && sha256sum --check --strict /tmp/core.sha256 \
