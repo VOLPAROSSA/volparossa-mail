@@ -21,6 +21,8 @@ CONFIG: Final = "core.json"
 PARTICIPANT: Final = "volparossa-core-participant (= 1)"
 USER_UNIT: Final = "volparossa-participant@.service"
 SYSTEMCTL: Final = Path("/usr/bin/systemctl")
+PENDING_DISCOVERY: Final = "discovery-start-pending"
+PENDING_RECORD: Final = b"1\n"
 ParticipantStart = Literal[
     "identity_unavailable", "core_update_needed", "waiting_for_desktop_session",
     "desktop_bus_unsafe", "service_instance_invalid", "service_start_requested",
@@ -101,3 +103,28 @@ def start_participant(state: Path, runtime: Path) -> ParticipantStart:
     except subprocess.TimeoutExpired:
         return "service_start_timed_out"
     return "service_start_requested" if process.returncode == 0 else "service_start_failed"
+
+
+def prepare_participant(state: Path, runtime: Path, *, installing: bool) -> ParticipantStart | None:
+    directory = state / IDENTITY_DIRECTORY
+    pending = directory / PENDING_DISCOVERY
+    if installing:
+        private_parent(directory)
+        if not os.path.lexists(pending):
+            try:
+                write_record(pending, PENDING_RECORD, replace=False)
+            except FileExistsError:
+                private_credential(pending)
+    if not os.path.lexists(pending):
+        return None
+    try:
+        private_parent(directory)
+        if read_owner_file(pending, len(PENDING_RECORD), private=True) != PENDING_RECORD:
+            return "service_start_failed"
+        result = start_participant(state, runtime)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "service_start_failed"
+    if result == "service_start_requested":
+        pending.unlink(missing_ok=True)
+        sync_directory(directory)
+    return result
