@@ -28,14 +28,15 @@ from debian import debian_staging, publish_debian, write_control
 from verified_archives import PackageInputError, copy_node, extract_archive, verified_archive
 
 DEPENDENCIES: Final = (
-    "volparossa, volparossa-core-apps (= 1), python3 (>= 3.11), ca-certificates, "
+    "volparossa, volparossa-core-apps (= 1), volparossa-core-participant (= 1), "
+    "python3 (>= 3.11), ca-certificates, "
     "libc6 (>= 2.36), libstdc++6, libgcc-s1, libatomic1, libgtk-3-0t64, "
     "libasound2t64, libdbus-glib-1-2, libnss3, libnspr4, libx11-xcb1, "
     "libxt6, libxtst6, libgbm1, libdrm2, fonts-dejavu-core"
 )
 SIGNAL_MODULE: Final = "prebuilds/linux-x64/@signalapp+libsignal-client.node"
 SIGNAL_SHA256: Final = "e24a9e4c701686327d602944de2fc383bccf1b93c371661dd5998f97d8aed7d4"
-DEBIAN_REVISION: Final = 6
+DEBIAN_REVISION: Final = 7
 
 
 @dataclass(frozen=True, slots=True)

@@ -108,6 +108,7 @@ jobs:
           test "$(dpkg-deb --field build/debian-output/first.deb Package)" = volparossa-mail
           test "$(dpkg-deb --field build/debian-output/first.deb Architecture)" = amd64
           dpkg-deb --field build/debian-output/first.deb Depends | grep -F 'volparossa-core-apps (= 1)'
+          dpkg-deb --field build/debian-output/first.deb Depends | grep -F 'volparossa-core-participant (= 1)'
           version=$(dpkg-deb --field build/debian-output/first.deb Version)
           revision=$(python3 -B packaging/mail_debian.py | jq -er .debian_revision)
           test "$version" = "$(jq -er .version extensions/volparossa-peer-draft/manifest.json)-$revision"
@@ -119,7 +120,7 @@ jobs:
         run: |
           set -euo pipefail
           dependencies=$(python3 -B packaging/mail_debian.py | jq -er .depends)
-          dependencies="${dependencies#volparossa, volparossa-core-apps (= 1), }"
+          dependencies="${dependencies#volparossa, volparossa-core-apps (= 1), volparossa-core-participant (= 1), }"
           packages=$(sed 's/ ([^)]*)//g; s/,/ /g' <<<"$dependencies")
           mkdir -m 0700 build/debian-output/image
           ln "build/debian-output/$MAIL_DEBIAN_PACKAGE" build/debian-output/image/mail.deb

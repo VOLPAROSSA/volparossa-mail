@@ -40,6 +40,16 @@ and network participation are only needed for paired delivery.
 [Native first-launch test](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/47150026737/attempts/1)
 · [SMTP and IMAP test of the packaged Thunderbird](https://github.com/VOLPAROSSA/volparossa-mail/actions/runs/47183138969/attempts/1)
 
+The standalone installer starts the participant discovery service for the default desktop
+profile. If the desktop session is still unavailable, Mail retries when it first opens.
+The service can listen with an empty contact list. Peers on separate internet connections
+need a reachable endpoint to make the first connection. The service uses the desktop
+owner's encrypted identity and does not activate the system routing roles or change the firewall.
+
+The bundle upgrades an installed Core with the integrated DNS worker when Mail needs
+a newer participant capability. If you still use a Core release with a separate DNS worker,
+install the new standalone Core package first, then run the Mail upgrade.
+
 ## Configure Core for paired delivery
 
 Run the setup command from the account that runs Thunderbird.
