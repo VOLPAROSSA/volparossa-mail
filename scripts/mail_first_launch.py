@@ -17,7 +17,7 @@ from typing import Final, Iterator, Never
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from mail_core_prepare import default_pairing_config, prepare_local_identity
+from mail_core_prepare import default_pairing_config, prepare_local_identity, start_participant
 from mail_core_setup import private_parent
 from mail_managed_install import idle_profile
 from peer_draft_install import (
@@ -277,10 +277,14 @@ def main() -> int:
             command, *arguments = args.paired
             run_paired(selection, command, arguments)
         prepare(selection, prepare_core=args.prepare_install)
+        discovery = "disabled_for_custom_profile"
+        if args.profile is None and args.prepare_install:
+            discovery = start_participant(selection.state, selection.runtime)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, "Mail first launch refused: " + str(error) + "\n")
     if args.prepare_only or args.prepare_install:
-        detail = {"local_core_identity": True} if args.prepare_install else {"native_first_launch_verified": False}
+        detail = ({"local_core_identity": True, "discovery": discovery}
+                  if args.prepare_install else {"native_first_launch_verified": False})
         print(json.dumps({"state": "prepared", **detail}, sort_keys=True))
         return 0
     os.execve(selection.binary, [str(selection.binary), "--no-remote", "--profile", str(selection.profile)],

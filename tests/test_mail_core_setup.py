@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import mail_core_prepare as prepare
 import mail_core_setup as setup
 
 
@@ -25,6 +26,21 @@ class SharedCoreSetup(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.root.chmod(0o700)
+
+    def test_participant_never_starts_without_supported_core_and_real_desktop_bus(self) -> None:
+        identity = self.root / prepare.IDENTITY_DIRECTORY
+        identity.mkdir(mode=0o700)
+        runtime = self.root / "runtime"
+        runtime.mkdir(mode=0o700)
+        existing = setup.PackageMetadata("0.1.0-3", (setup.CONTRACT,))
+        with patch.object(prepare, "package_metadata", return_value=existing):
+            self.assertEqual(prepare.start_participant(self.root, runtime), "core_update_needed")
+
+        updated = setup.PackageMetadata("0.1.0-4", (setup.CONTRACT, prepare.PARTICIPANT))
+        with patch.object(prepare, "package_metadata", return_value=updated):
+            self.assertEqual(prepare.start_participant(self.root, runtime), "waiting_for_desktop_session")
+            (runtime / "bus").touch()
+            self.assertEqual(prepare.start_participant(self.root, runtime), "desktop_bus_unsafe")
 
     def test_package_contract_rejects_old_partial_and_foreign_core(self) -> None:
         rows = (
