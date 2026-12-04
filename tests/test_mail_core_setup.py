@@ -30,6 +30,10 @@ class SharedCoreSetup(unittest.TestCase):
         rows = (
             (b"installed\tok\tamd64\t0.1.0-1\tvolparossa-core-apps (= 1)\n", None),
             (b"installed\tok\tamd64\t0.1.0\t\n", "core_contract_unsupported"),
+            (b"installed\tok\tamd64\t1\tvolparossa-core-dns (= 1)\n", "core_contract_unsupported"),
+            (b"installed\tok\tamd64\t1\tvolparossa-core-apps (= 1),\nvolparossa-core-dns (= 1)\n",
+             "invalid_package_metadata"),
+            (b"installed\tok\tamd64\t1\tvolparossa-core-apps (= 1), \xff\n", "invalid_package_metadata"),
             (b"installed\tok\tamd64\t0.1.0-2\tvolparossa-core-apps (= 2)\n", "core_contract_unsupported"),
             (b"unpacked\tok\tamd64\t0.1.0-1\tvolparossa-core-apps (= 1)\n", "core_package_incomplete"),
             (b"installed\treinstreq\tamd64\t0.1.0-1\tvolparossa-core-apps (= 1)\n", "core_package_incomplete"),
@@ -39,10 +43,10 @@ class SharedCoreSetup(unittest.TestCase):
             with self.subTest(reason=reason, raw=raw), patch.object(
                     setup, "run_program", return_value=subprocess.CompletedProcess([], 0, raw)):
                 if reason is None:
-                    self.assertEqual(setup.package_version("volparossa"), "0.1.0-1")
+                    self.assertEqual(setup.package_metadata("volparossa").version, "0.1.0-1")
                 else:
                     with self.assertRaises(setup.CoreSetupError) as error:
-                        setup.package_version("volparossa")
+                        setup.package_metadata("volparossa")
                     self.assertEqual(error.exception.reason, reason)
 
     def test_absent_package_is_reported_as_missing(self) -> None:
@@ -50,7 +54,7 @@ class SharedCoreSetup(unittest.TestCase):
                        subprocess.CompletedProcess([], 0, b"config-files\tok\tamd64\t0.1.0-1\t\n")):
             with self.subTest(result=result), patch.object(setup, "run_program", return_value=result):
                 with self.assertRaises(setup.CoreSetupError) as error:
-                    setup.package_version("volparossa")
+                    setup.package_metadata("volparossa")
             self.assertEqual(error.exception.state, setup.CoreState.MISSING)
 
     def test_dpkg_errors_and_ambiguous_absence_fail_closed(self) -> None:
@@ -62,7 +66,7 @@ class SharedCoreSetup(unittest.TestCase):
         for failure in failures:
             with self.subTest(failure=failure), patch.object(setup, "run_program", return_value=failure):
                 with self.assertRaises(setup.CoreSetupError) as error:
-                    setup.package_version("volparossa")
+                    setup.package_metadata("volparossa")
             self.assertEqual(error.exception.state, setup.CoreState.INCOMPATIBLE)
 
     def test_held_installed_core_is_accepted_using_dpkg_installation_fields(self) -> None:
@@ -78,7 +82,7 @@ class SharedCoreSetup(unittest.TestCase):
             return production_run([arguments[0], "--admindir=" + str(database), *arguments[1:]])
 
         with patch.object(setup, "run_program", side_effect=query_database):
-            self.assertEqual(setup.package_version("volparossa"), "0.1.0-1")
+            self.assertEqual(setup.package_metadata("volparossa").version, "0.1.0-1")
 
     def test_missing_query_executable_reports_failed_inspection(self) -> None:
         with (
@@ -89,17 +93,62 @@ class SharedCoreSetup(unittest.TestCase):
             result = setup.probe()
         self.assertEqual((result.state, result.reason), (setup.CoreState.SETUP_NEEDED, "core_inspection_unavailable"))
 
-    def test_core_and_dns_companion_must_be_the_same_installed_version(self) -> None:
+    def test_installed_dns_package_layouts(self) -> None:
+        database = self.root / "dpkg"
+        info = database / "info"
+        info.mkdir(parents=True)
+        core = Path("/usr/bin/echo")
+        worker = Path("/usr/bin/false")
+        companion = "volparossa-private-dns-worker"
+        production_run = setup.run_program
+
+        def query_fixture(arguments: list[str]) -> subprocess.CompletedProcess[bytes]:
+            if arguments[0] == str(setup.QUERY):
+                arguments = [arguments[0], "--admindir=" + str(database), *arguments[1:]]
+            return production_run(arguments)
+
+        def package_row(name: str, version: str) -> str:
+            return (f"Package: {name}\nStatus: install ok installed\nArchitecture: amd64\n"
+                    f"Version: {version}\nMaintainer: fixture\nDescription: inert fixture\n")
+
+        rows = (
+            ("embedded", "volparossa-core-dns (= 1)", None, "volparossa", worker, None),
+            ("foreign ownership", "volparossa-core-dns (= 1)", "1", companion, worker, "core_executable_unowned"),
+            ("unowned", "volparossa-core-dns (= 1)", None, None, worker, "core_executable_unowned"),
+            ("symlink", "volparossa-core-dns (= 1)", None, "volparossa", Path("/usr/bin/sh"),
+             "unsafe_package_executable"),
+            ("missing file", "volparossa-core-dns (= 1)", None, "volparossa",
+             Path("/usr/libexec/volparossa-test-absent"), "core_companion_unavailable"),
+            ("future DNS contract", "volparossa-core-dns (= 2)", "1", companion, worker, "core_contract_unsupported"),
+            ("unversioned DNS contract", "volparossa-core-dns", "1", companion, worker, "core_contract_unsupported"),
+            ("conflicting DNS contracts", "volparossa-core-dns (= 2), volparossa-core-dns (= 1)", "1",
+             "volparossa", worker, "core_contract_unsupported"),
+            ("legacy match", "", "1", companion, worker, None),
+            ("legacy mismatch", "", "2", companion, worker, "core_companion_version_differs"),
+            ("legacy missing", "", None, None, worker, "core_companion_unavailable"),
+        )
         with (
             patch.object(setup.platform, "freedesktop_os_release", return_value={"ID": "debian", "VERSION_ID": "13"}),
             patch.object(setup.platform, "machine", return_value="x86_64"),
-            patch.object(setup, "package_version", side_effect=["0.1.0-2", "0.1.0-1"]),
-            patch.object(setup, "run_program") as command,
+            patch.object(setup, "CORE", core),
+            patch.object(setup, "run_program", side_effect=query_fixture),
         ):
-            with self.assertRaises(setup.CoreSetupError) as error:
-                setup.installed_core()
-        self.assertEqual(error.exception.reason, "core_companion_version_differs")
-        command.assert_not_called()
+            for case, provides, legacy_version, owner, binary, reason in rows:
+                with self.subTest(case=case), patch.object(setup, "DNS_WORKER", binary):
+                    status = package_row("volparossa", "1") + "Provides: volparossa-core-apps (= 1)"
+                    status += (", " + provides if provides else "") + "\n"
+                    if legacy_version:
+                        status += "\n" + package_row(companion, legacy_version)
+                    (database / "status").write_text(status)
+                    (info / "volparossa.list").write_text(f"{core}\n" + (f"{binary}\n" if owner == "volparossa" else ""))
+                    (info / (companion + ".list")).write_text(f"{binary}\n" if owner == companion else "")
+                    if reason is None:
+                        self.assertEqual(setup.installed_core(), "1")
+                    else:
+                        with self.assertRaises(setup.CoreSetupError) as error:
+                            setup.installed_core()
+                        self.assertEqual((error.exception.state, error.exception.reason),
+                                         (setup.CoreState.INCOMPATIBLE, reason))
 
     def test_missing_mailbox_commands_refuse_the_package_before_attachment(self) -> None:
         outputs = [subprocess.CompletedProcess([], 0, b"volparossa: /usr/bin/volparossa\n"),
@@ -107,7 +156,7 @@ class SharedCoreSetup(unittest.TestCase):
         with (
             patch.object(setup.platform, "freedesktop_os_release", return_value={"ID": "debian", "VERSION_ID": "13"}),
             patch.object(setup.platform, "machine", return_value="x86_64"),
-            patch.object(setup, "package_version", return_value="0.1.0-1"),
+            patch.object(setup, "package_metadata", return_value=setup.PackageMetadata("0.1.0-1", (setup.CONTRACT,))),
             patch.object(setup, "trusted_program"),
             patch.object(setup, "run_program", side_effect=outputs),
         ):

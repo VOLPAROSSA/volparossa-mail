@@ -35,7 +35,7 @@ DEPENDENCIES: Final = (
 )
 SIGNAL_MODULE: Final = "prebuilds/linux-x64/@signalapp+libsignal-client.node"
 SIGNAL_SHA256: Final = "e24a9e4c701686327d602944de2fc383bccf1b93c371661dd5998f97d8aed7d4"
-DEBIAN_REVISION: Final = 5
+DEBIAN_REVISION: Final = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +109,8 @@ def stage_payload(inputs: PackageInputs, staging: Path) -> str:
         target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         target.write_bytes(body)
         target.chmod(0o755 if name == HOST_MEMBER else 0o644)
-    for name in ("mail_core_setup.py", "mail_core_socket.py", "mail_first_launch.py", "mail_managed_install.py"):
+    for name in ("mail_core_prepare.py", "mail_core_setup.py", "mail_core_socket.py",
+                 "mail_first_launch.py", "mail_managed_install.py"):
         shutil.copyfile(ROOT / "scripts" / name, app / "scripts" / name)
     runtime = staging / "usr/lib/volparossa-mail/runtime"
     runtime.mkdir(mode=0o755)
